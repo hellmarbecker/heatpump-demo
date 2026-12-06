@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 
 import clickhouse_connect
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import numpy as np
 import pyarrow as pa
 
@@ -36,8 +37,17 @@ def connect():
     return clickhouse_connect.get_client(**s, compress=False, connect_timeout=300, send_receive_timeout=600)
 
 
+def is_remote() -> bool:
+    return settings()["host"] not in ("localhost", "127.0.0.1", "::1")
+
+
 def default_batch_rows() -> int:
-    return 20_000 if settings()["secure"] else 100_000
+    # Remote/Cloud services are often small and shared: keep each INSERT around 350 MB of
+    # server memory (1,800 columns x 10k rows) instead of ~2 GB.
+    return 10_000 if is_remote() else 100_000
+
+
+RETRYABLE_CODES = ("Code: 241", "Code: 202", "Code: 252")  # memory limit, too many queries/parts
 
 
 def log(msg: str) -> None:
@@ -91,8 +101,20 @@ def insert(client, tables: list[pa.Table]) -> None:
     with pa.ipc.new_stream(sink, t.schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as w:
         w.write_table(t)
     payload = sink.getvalue().to_pybytes()
-    t0 = time.time()
-    client.raw_insert(f"{DB}.telemetry", t.column_names, payload, settings={"max_insert_threads": 4}, fmt="ArrowStream")
+    ins_settings = {"max_insert_threads": 1 if is_remote() else 4}
+    for attempt in range(1, 7):
+        t0 = time.time()
+        try:
+            client.raw_insert(f"{DB}.telemetry", t.column_names, payload, settings=ins_settings, fmt="ArrowStream")
+            break
+        except (DatabaseError, OperationalError) as e:
+            # A failed INSERT commits nothing, so retrying cannot duplicate rows.
+            msg = str(e)
+            if attempt == 6 or not (isinstance(e, OperationalError) or any(c in msg for c in RETRYABLE_CODES)):
+                raise
+            wait = min(10 * 2 ** (attempt - 1), 120)
+            log(f"  insert failed ({msg.split('DB::Exception:')[-1][:80].strip()}); retry {attempt} in {wait}s")
+            time.sleep(wait)
     dt = time.time() - t0
     log(f"  inserted {t.num_rows:,} rows x {t.num_columns} cols ({len(payload) / 1e6:.0f} MB) "
         f"in {dt:.1f}s ({len(payload) / 1e6 / dt:.1f} MB/s)")
@@ -157,7 +179,13 @@ def run(client, start: int, end: int | None, flush_rows: int, flush_every: int,
 def cmd_backfill(args) -> None:
     client = connect()
     end = parse_time(args.end)
-    start = parse_time(args.start) if args.start else end - int(args.days * 86400)
+    if args.resume:
+        last = client.query(f"SELECT max(ts) FROM {DB}.telemetry").result_rows[0][0]
+        if not last or last.year < 2000:
+            sys.exit("--resume: no telemetry yet")
+        start = int(last.replace(tzinfo=timezone.utc).timestamp()) // 60 * 60 + 60
+    else:
+        start = parse_time(args.start) if args.start else end - int(args.days * 86400)
     log(f"backfill {datetime.fromtimestamp(start, timezone.utc)} -> {datetime.fromtimestamp(end, timezone.utc)}")
     t0 = time.time()
     run(client, start, end, args.batch_rows or default_batch_rows(), 1, realtime=False, speedup=1)
@@ -197,8 +225,9 @@ def main() -> None:
     s.add_argument("--days", type=float, default=1.0)
     s.add_argument("--start", help="ISO time (UTC); overrides --days")
     s.add_argument("--end", default="now", help="ISO time (UTC) or 'now'")
+    s.add_argument("--resume", action="store_true", help="start right after the newest row already loaded")
     s.add_argument("--batch-rows", type=int, default=None,
-                   help="rows per INSERT (default 100k local, 20k for remote/Cloud)")
+                   help="rows per INSERT (default 100k local, 10k for remote/Cloud)")
     s.set_defaults(fn=cmd_backfill)
 
     s = sub.add_parser("stream", help="generate data continuously")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from .catalog import CATALOG
 
 DB = "heatpump"
+TELEMETRY_SETTINGS = "vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1"
 
 
 def telemetry_ddl(db: str = DB, ttl_days: int = 180) -> str:
@@ -24,6 +25,8 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (pump_id, ts)
 TTL ts + INTERVAL {ttl_days} DAY
+-- Merge column by column: a horizontal merge of 1,800 columns buffers all of them at once.
+SETTINGS {TELEMETRY_SETTINGS}
 COMMENT 'One row per heat pump per minute; one column per data point (wide schema)'"""
 
 
