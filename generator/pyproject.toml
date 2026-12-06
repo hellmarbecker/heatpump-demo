@@ -1,0 +1,17 @@
+[project]
+name = "hpgen"
+version = "0.1.0"
+description = "Heat pump fleet telemetry simulator that loads data into ClickHouse"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy>=2.0",
+    "pyarrow>=17.0",
+    "clickhouse-connect>=0.8",
+]
+
+[project.scripts]
+hpgen = "hpgen.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

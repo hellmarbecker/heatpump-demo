@@ -1,0 +1,79 @@
+"""DDL for the heat pump database, generated from the variable catalog."""
+
+from __future__ import annotations
+
+from .catalog import CATALOG
+
+DB = "heatpump"
+
+
+def telemetry_ddl(db: str = DB, ttl_days: int = 180) -> str:
+    cols = [
+        "    pump_id UInt32",
+        "    ts DateTime CODEC(Delta, ZSTD(1))",
+    ]
+    for v in CATALOG:
+        comment = v.description + (f" [{v.unit}]" if v.unit else "")
+        cols.append(f"    {v.name} {v.ch_type} COMMENT '{comment.replace(chr(39), '')}' {v.codec}")
+    body = ",\n".join(cols)
+    return f"""CREATE TABLE IF NOT EXISTS {db}.telemetry
+(
+{body}
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (pump_id, ts)
+TTL ts + INTERVAL {ttl_days} DAY
+COMMENT 'One row per heat pump per minute; one column per data point (wide schema)'"""
+
+
+def pumps_ddl(db: str = DB) -> str:
+    return f"""CREATE TABLE IF NOT EXISTS {db}.pumps
+(
+    pump_id UInt32,
+    serial String,
+    model LowCardinality(String),
+    rated_kw Float32,
+    firmware LowCardinality(String),
+    country LowCardinality(String),
+    lat Float32,
+    lon Float32,
+    install_date Date
+)
+ENGINE = ReplacingMergeTree
+ORDER BY pump_id
+COMMENT 'Heat pump master data'"""
+
+
+def variables_ddl(db: str = DB) -> str:
+    return f"""CREATE TABLE IF NOT EXISTS {db}.variables
+(
+    position UInt16,
+    name String,
+    kind LowCardinality(String),
+    ch_type LowCardinality(String),
+    subsystem LowCardinality(String),
+    unit LowCardinality(String),
+    description String,
+    core Bool,
+    value_labels Map(UInt16, String)
+)
+ENGINE = ReplacingMergeTree
+ORDER BY name
+COMMENT 'Catalog of the data points in telemetry: state vs measurement, unit, value labels'"""
+
+
+def all_ddl(db: str = DB) -> list[str]:
+    return [
+        f"CREATE DATABASE IF NOT EXISTS {db}",
+        pumps_ddl(db),
+        variables_ddl(db),
+        telemetry_ddl(db),
+    ]
+
+
+def variable_rows() -> list[list]:
+    return [
+        [i, v.name, v.kind, v.ch_type, v.subsystem, v.unit, v.description, v.core, v.labels]
+        for i, v in enumerate(CATALOG)
+    ]
