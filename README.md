@@ -45,9 +45,28 @@ generates in ~1 s and inserts in ~12 s on a laptop, so live mode keeps up with r
 The simulator holds ~0.6 GB of state per 100k pumps. For long backfills at full scale, run
 several `backfill` processes on disjoint `--start/--end` windows.
 
-**ClickHouse Cloud:** set `CH_HOST`, `CH_PORT=8443`, `CH_SECURE=1`, `CH_USER`, `CH_PASSWORD`
-for the generator, and `CH_URL=https://<host>:8443`, `CH_USER`, `CH_PASSWORD` in
-`dashboard/.env.local` (the Vite proxy injects them, so credentials never reach the browser).
+**ClickHouse Cloud (or any remote server):** put the connection in a repo-root `.env`
+(gitignored). Both the generator and the dashboard read it:
+
+```
+CLICKHOUSE_HOST=<service>.<region>.aws.clickhouse.cloud
+CLICKHOUSE_PORT=8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=...
+CLICKHOUSE_SECURE=true
+```
+
+The demo always uses its own `heatpump` database (`CLICKHOUSE_DATABASE` is ignored).
+Inserts are sent as Arrow streams sorted by `(pump_id, ts)` with zstd-compressed buffers,
+which is ~1.9 KB per pump-minute on the wire. Upload bandwidth is therefore the limit for
+remote servers: 1,000 pumps need ~2 MB per minute live, and a 2-day backfill is ~5.5 GB
+(~20 min at 4–5 MB/s). Streaming 100k pumps live needs a sustained ~3 MB/s upstream.
+Real environment variables override `.env`, and `CH_HOST` / `CH_PORT` / `CH_USER` /
+`CH_PASSWORD` / `CH_SECURE` are short aliases. Without a `.env`, everything targets the local
+docker-compose server. The Vite proxy injects the credentials on the server side and forces
+`readonly=2` on every query, so the browser can never write, even when the configured user
+can. For a shared deployment, create a dedicated read-only user and set `CH_USER` /
+`CH_PASSWORD` for the dashboard.
 
 ## The simulation
 

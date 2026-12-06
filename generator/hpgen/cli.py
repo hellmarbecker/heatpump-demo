@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import argparse
-import os
+
 import sys
 import time
 from datetime import datetime, timezone
@@ -20,6 +20,7 @@ import clickhouse_connect
 import numpy as np
 import pyarrow as pa
 
+from .config import settings
 from .fleet import build_fleet
 from .schema import DB, all_ddl, variable_rows
 from .sim import Simulator
@@ -28,15 +29,15 @@ COUNTER_COLS = ["energy_in_wh", "heat_out_wh", "compressor_starts", "compressor_
 
 
 def connect():
-    return clickhouse_connect.get_client(
-        host=os.getenv("CH_HOST", "localhost"),
-        port=int(os.getenv("CH_PORT", "8123")),
-        username=os.getenv("CH_USER", "default"),
-        password=os.getenv("CH_PASSWORD", "heatpump"),
-        secure=os.getenv("CH_SECURE", "0") == "1",
-        compress="lz4",
-        send_receive_timeout=600,
-    )
+    s = settings()
+    log(f"ClickHouse: {'https' if s['secure'] else 'http'}://{s['host']}:{s['port']} as {s['username']}")
+    # Inserts carry their own zstd compression (see insert), so no HTTP compression.
+    # connect_timeout also bounds socket writes, so it must cover uploading a batch.
+    return clickhouse_connect.get_client(**s, compress=False, connect_timeout=300, send_receive_timeout=600)
+
+
+def default_batch_rows() -> int:
+    return 20_000 if settings()["secure"] else 100_000
 
 
 def log(msg: str) -> None:
@@ -79,10 +80,22 @@ def last_counters(client, n: int, before: int) -> dict | None:
 
 
 def insert(client, tables: list[pa.Table]) -> None:
-    t = pa.concat_tables(tables)
+    """Upload as an Arrow stream with zstd-compressed buffers, sorted by the table key.
+
+    Sorting by (pump_id, ts) makes neighbouring values similar, so zstd shrinks the
+    payload ~3x (vs ~1.5x for LZ4 on time-major batches), and ClickHouse receives
+    the rows already in ORDER BY order.
+    """
+    t = pa.concat_tables(tables).sort_by([("pump_id", "ascending"), ("ts", "ascending")])
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, t.schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as w:
+        w.write_table(t)
+    payload = sink.getvalue().to_pybytes()
     t0 = time.time()
-    client.insert_arrow(f"{DB}.telemetry", t, settings={"max_insert_threads": 4})
-    log(f"  inserted {t.num_rows:,} rows x {t.num_columns} cols in {time.time() - t0:.1f}s")
+    client.raw_insert(f"{DB}.telemetry", t.column_names, payload, settings={"max_insert_threads": 4}, fmt="ArrowStream")
+    dt = time.time() - t0
+    log(f"  inserted {t.num_rows:,} rows x {t.num_columns} cols ({len(payload) / 1e6:.0f} MB) "
+        f"in {dt:.1f}s ({len(payload) / 1e6 / dt:.1f} MB/s)")
 
 
 # ------------------------------------------------------------------ commands
@@ -147,7 +160,7 @@ def cmd_backfill(args) -> None:
     start = parse_time(args.start) if args.start else end - int(args.days * 86400)
     log(f"backfill {datetime.fromtimestamp(start, timezone.utc)} -> {datetime.fromtimestamp(end, timezone.utc)}")
     t0 = time.time()
-    run(client, start, end, args.batch_rows, 1, realtime=False, speedup=1)
+    run(client, start, end, args.batch_rows or default_batch_rows(), 1, realtime=False, speedup=1)
     log(f"done in {time.time() - t0:.0f}s")
 
 
@@ -184,7 +197,8 @@ def main() -> None:
     s.add_argument("--days", type=float, default=1.0)
     s.add_argument("--start", help="ISO time (UTC); overrides --days")
     s.add_argument("--end", default="now", help="ISO time (UTC) or 'now'")
-    s.add_argument("--batch-rows", type=int, default=100_000, help="rows per INSERT")
+    s.add_argument("--batch-rows", type=int, default=None,
+                   help="rows per INSERT (default 100k local, 20k for remote/Cloud)")
     s.set_defaults(fn=cmd_backfill)
 
     s = sub.add_parser("stream", help="generate data continuously")
