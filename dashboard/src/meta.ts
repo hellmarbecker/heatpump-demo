@@ -1,5 +1,5 @@
 import { query } from './ch'
-import type { Schema } from './source'
+import { setCoreVariables, type Schema } from './source'
 
 export interface Variable {
   position: number
@@ -39,6 +39,7 @@ export async function loadMeta(schema: Schema): Promise<Meta> {
     query<{ lo: number; hi: number }>(rangeSql),
   ])
   const variables = vars.data
+  setCoreVariables(variables.filter((v) => v.core).map((v) => v.name))
   return {
     variables,
     byName: new Map(variables.map((v) => [v.name, v])),

@@ -4,6 +4,13 @@ export type Schema = 'wide' | 'narrow'
 
 const NAME = /^[a-z][a-z0-9_]*$/
 
+// Core variables are in every report; any other one may be missing from a pump-minute.
+const ALWAYS_PRESENT = new Set<string>()
+export function setCoreVariables(names: string[]) {
+  ALWAYS_PRESENT.clear()
+  for (const n of names) ALWAYS_PRESENT.add(n)
+}
+
 /**
  * The FROM source for telemetry, as a "virtual wide table" with columns pump_id, ts
  * and one column per requested variable.
@@ -13,6 +20,8 @@ const NAME = /^[a-z][a-z0-9_]*$/
  *         (var is the first sort key), then re-assembled per (pump_id, ts). This
  *         GROUP BY is the inherent extra cost of the narrow schema whenever a query
  *         combines two variables of the same pump-minute, e.g. "cop where compressor_on = 1".
+ *         Unreported values have no narrow row; the pivot turns them into NULL, as in
+ *         the wide table.
  *
  * `prefilter` should hold the time/pump conditions so the narrow scan is pruned early.
  */
@@ -32,7 +41,13 @@ export function source(schema: Schema, vars: string[], prefilter: string, params
   }
   // Variable names come from the catalog and are validated above, so inlining them as
   // aliases is safe; their values are still matched via the {nvars} parameter.
-  const cols = uniq.map((v) => `anyIf(value, var = '${v}') AS ${v}`).join(',\n         ')
+  // anyIf on a plain Float64 would return 0 for a missing value, so non-core variables
+  // go through toNullable (NULL when the pump-minute has no row for them).
+  const cols = uniq
+    .map((v) => (ALWAYS_PRESENT.has(v)
+      ? `anyIf(value, var = '${v}') AS ${v}`
+      : `anyIf(toNullable(value), var = '${v}') AS ${v}`))
+    .join(',\n         ')
   return `(
   SELECT pump_id, ts,
          ${cols}

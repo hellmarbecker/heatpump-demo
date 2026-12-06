@@ -8,6 +8,7 @@
   hpgen stream --speedup 60          simulated clock runs 60x faster than real time
   hpgen derive-narrow                fill the narrow table from the wide one (server-side)
   hpgen stream --schema both         write every batch to the wide and the narrow table
+  hpgen backfill --fill 0.05         sparser reports: at most 5% of the 1,800 variables per row
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import pyarrow as pa
 from .config import settings
 from .fleet import build_fleet
 from .schema import DB, all_ddl, unpivot_select, variable_rows
-from .sim import Simulator
+from .sim import DEFAULT_FILL, Simulator
 
 COUNTER_COLS = ["energy_in_wh", "heat_out_wh", "compressor_starts", "compressor_run_min", "defrost_count"]
 
@@ -49,6 +50,8 @@ def default_batch_rows() -> int:
     return 10_000 if is_remote() else 100_000
 
 
+FILL_HELP = (f"maximum share of the 1,800 variables present in one report, 0-1 (default {DEFAULT_FILL}); "
+             "rows average 90%% of it; the 38 core variables are always present")
 SCHEMA_HELP = "target table(s); auto = wide, plus narrow once telemetry_narrow has data"
 RETRYABLE_CODES = ("Code: 241", "Code: 202", "Code: 252")  # memory limit, too many queries/parts
 
@@ -126,15 +129,21 @@ def upload(client, table: str, t: pa.Table) -> None:
 
 
 def to_narrow(t: pa.Table) -> pa.Table:
-    """Unpivot a wide batch into (var, pump_id, ts, value): one row per data point."""
+    """Unpivot a wide batch into (var, pump_id, ts, value): one row per reported data point.
+
+    NULLs (not reported) produce no row.
+    """
     t = t.combine_chunks()
     names = t.column_names[2:]
     n, k = t.num_rows, len(names)
-    pump = np.tile(t.column("pump_id").to_numpy(), k)
-    ts = np.tile(t.column("ts").to_numpy(), k)
+    cols = [t.column(c).chunk(0) for c in names]
+    present = np.concatenate([
+        np.ones(n, bool) if a.null_count == 0 else a.is_valid().to_numpy(zero_copy_only=False) for a in cols])
+    value = np.concatenate([a.to_numpy(zero_copy_only=False).astype(np.float64) for a in cols])[present]
+    pump = np.tile(t.column("pump_id").to_numpy(), k)[present]
+    ts = np.tile(t.column("ts").to_numpy(), k)[present]
     var = pa.DictionaryArray.from_arrays(
-        pa.array(np.repeat(np.arange(k, dtype=np.int16), n)), pa.array(names))
-    value = np.concatenate([t.column(c).to_numpy().astype(np.float64) for c in names])
+        pa.array(np.repeat(np.arange(k, dtype=np.int16), n)[present]), pa.array(names))
     return pa.table({"var": var, "pump_id": pump, "ts": pa.array(ts, type=pa.timestamp("s")), "value": value})
 
 
@@ -195,13 +204,14 @@ def cmd_init(args) -> None:
 
 
 def run(client, start: int, end: int | None, flush_rows: int, flush_every: int,
-        realtime: bool, speedup: float, targets: list[str]) -> None:
+        realtime: bool, speedup: float, targets: list[str], fill: float = DEFAULT_FILL) -> None:
     n = fleet_size(client)
     log(f"writing to: {', '.join(targets)}")
     fleet = build_fleet(n)
     counters = last_counters(client, n, start)
     log(f"fleet: {n:,} pumps; counters {'continued from ClickHouse' if counters else 'initialised'}")
-    sim = Simulator(fleet, start, counters=counters)
+    sim = Simulator(fleet, start, counters=counters, fill=fill)
+    log(f"fill: at most {fill:.0%} of the 1,800 variables per report (core variables always)")
 
     minute, buf, buf_rows, ticks = start, [], 0, 0
     t_start = time.time()
@@ -241,9 +251,7 @@ def cmd_backfill(args) -> None:
     log(f"backfill {datetime.fromtimestamp(start, timezone.utc)} -> {datetime.fromtimestamp(end, timezone.utc)}")
     t0 = time.time()
     rows = args.batch_rows or default_batch_rows()
-    if "narrow" in targets and not args.batch_rows:
-        rows = max(rows // 10, 1000)  # each pump-minute becomes 1,800 narrow rows
-    run(client, start, end, rows, 1, realtime=False, speedup=1, targets=targets)
+    run(client, start, end, rows, 1, realtime=False, speedup=1, targets=targets, fill=args.fill)
     log(f"done in {time.time() - t0:.0f}s")
 
 
@@ -261,7 +269,7 @@ def cmd_stream(args) -> None:
         f"(flush every {args.flush_every} min, speedup {args.speedup}x) - Ctrl+C to stop")
     try:
         run(client, start, None, 0, args.flush_every, realtime=True, speedup=args.speedup,
-            targets=resolve_targets(client, args.schema))
+            targets=resolve_targets(client, args.schema), fill=args.fill)
     except KeyboardInterrupt:
         log("stopped")
 
@@ -288,9 +296,9 @@ def cmd_derive_narrow(args) -> None:
         hi = parse_time(args.end)
     client.command(f"DELETE FROM {DB}.telemetry_narrow WHERE ts >= {{lo:DateTime}} AND ts < {{hi:DateTime}}",
                    parameters={"lo": lo, "hi": hi})
-    sql = unpivot_select() + " WHERE ts >= {lo:DateTime} AND ts < {hi:DateTime}"
+    sql = unpivot_select("ts >= {lo:DateTime} AND ts < {hi:DateTime}")
     insert_settings = {
-        "max_block_size": 4096,            # 4k wide rows -> 7M narrow rows per block
+        "max_block_size": 4096,            # 4k wide rows -> fill x 7M narrow rows per block
         "max_threads": 2,
         "max_insert_threads": 1,
         "min_insert_block_size_rows": 4_000_000,  # ~400 MB per block; fewer, bigger parts
@@ -333,6 +341,7 @@ def main() -> None:
     s.add_argument("--end", default="now", help="ISO time (UTC) or 'now'")
     s.add_argument("--resume", action="store_true", help="start right after the newest row already loaded")
     s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
+    s.add_argument("--fill", type=float, default=DEFAULT_FILL, help=FILL_HELP)
     s.add_argument("--batch-rows", type=int, default=None,
                    help="rows per INSERT (default 100k local, 10k for remote/Cloud)")
     s.set_defaults(fn=cmd_backfill)
@@ -342,6 +351,7 @@ def main() -> None:
     s.add_argument("--speedup", type=float, default=1.0, help="simulated minutes per real minute")
     s.add_argument("--start", help="ISO time (UTC) of the first simulated minute")
     s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
+    s.add_argument("--fill", type=float, default=DEFAULT_FILL, help=FILL_HELP)
     s.set_defaults(fn=cmd_stream)
 
     s = sub.add_parser("derive-narrow", help="fill telemetry_narrow from telemetry, server-side")

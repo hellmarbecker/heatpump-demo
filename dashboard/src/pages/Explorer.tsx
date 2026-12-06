@@ -51,12 +51,12 @@ GROUP BY t ORDER BY t`, base)
   const groupParams = { ...base, g: groupBy }
   const breakdown = useQuery<{ v: string | number; value: number; samples: number }>(
     isAttr
-      ? `SELECT p.${groupBy} AS v, ${aggSql}({m0:Identifier}) AS value, count() AS samples
+      ? `SELECT p.${groupBy} AS v, ${aggSql}({m0:Identifier}) AS value, count({m0:Identifier}) AS samples
 FROM ${src} AS t
 INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
 WHERE ${where.replace(/\bpump_id IN/g, 't.pump_id IN').replace(/\bts\b/g, 't.ts')}
 GROUP BY v ORDER BY v`
-      : `SELECT {g:Identifier} AS v, ${aggSql}({m0:Identifier}) AS value, count() AS samples
+      : `SELECT {g:Identifier} AS v, ${aggSql}({m0:Identifier}) AS value, count({m0:Identifier}) AS samples
 FROM ${src}
 WHERE ${where}
 GROUP BY v ORDER BY v`, groupParams)
@@ -65,10 +65,11 @@ GROUP BY v ORDER BY v`, groupParams)
     `SELECT x.pump_id AS pump_id, x.value AS value, x.samples AS samples,
        p.model AS model, p.firmware AS firmware, p.country AS country
 FROM (
-  SELECT pump_id, ${aggSql}({m0:Identifier}) AS value, count() AS samples
+  SELECT pump_id, ${aggSql}({m0:Identifier}) AS value, count({m0:Identifier}) AS samples
   FROM ${src}
   WHERE ${where}
   GROUP BY pump_id
+  HAVING samples > 0 -- pumps whose model never reports the measurement
   ORDER BY value ${dir} LIMIT 15
 ) AS x
 LEFT JOIN heatpump.pumps AS p USING pump_id

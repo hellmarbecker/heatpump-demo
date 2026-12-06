@@ -1,9 +1,11 @@
-"""Variable catalog: the 1,800 data points every heat pump reports once a minute.
+"""Variable catalog: the 1,800 data points a heat pump can report once a minute.
 
 The first few dozen variables are "core" variables with physically plausible
 behaviour (see sim.py). The rest are generic per-subsystem states and
 measurements, which is what a real controller's long tail of registers looks
-like. The catalog is deterministic, so DDL, generator and dashboard always agree.
+like. Only the core variables are in every report; a generic one is only
+present when the pump's model has it and it was sent that minute (see sim.py,
+`fill`), so most of a row is NULL. The catalog is deterministic, so DDL, generator and dashboard always agree.
 """
 
 from __future__ import annotations
@@ -41,6 +43,11 @@ class Variable:
     outdoor_coupling: float = 0.0
     noise: float = 0.0
     resolution: float = 0.1
+
+    @property
+    def column_type(self) -> str:
+        """Core variables are in every report; all others only when the pump sent them."""
+        return self.ch_type if self.core else f"Nullable({self.ch_type})"
 
     @property
     def codec(self) -> str:

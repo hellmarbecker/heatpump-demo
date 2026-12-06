@@ -44,9 +44,27 @@ WHERE t.ts >= {from:DateTime} AND t.ts < {to:DateTime}
 GROUP BY p.firmware ORDER BY p.firmware`,
   },
   {
+    key: 'sparse',
+    title: 'Sparse measurement + state filter',
+    note: 'avg(m_sensor_0008) per 15 min where compressor_on = 1. The sensor channel is in ~5% of reports (model-specific, not sent every minute).',
+    build: (s, p) => `SELECT toStartOfInterval(ts, INTERVAL 15 MINUTE) AS t, avg(m_sensor_0008) AS v
+FROM ${source(s, ['m_sensor_0008', 'compressor_on'], TIME, p)}
+WHERE ${TIME} AND compressor_on = 1
+GROUP BY t ORDER BY t`,
+  },
+  {
+    key: 'sparse1',
+    title: 'One sparse variable, all pumps',
+    note: 'avg(m_sensor_0008) per hour, no filter. Narrow reads only the rows that exist; wide reads the column plus its NULL map.',
+    build: (s, p) => `SELECT toStartOfHour(ts) AS t, avg(m_sensor_0008) AS v
+FROM ${source(s, ['m_sensor_0008'], TIME, p)}
+WHERE ${TIME}
+GROUP BY t ORDER BY t`,
+  },
+  {
     key: 'one',
     title: 'One variable, all pumps',
-    note: 'avg(t_outdoor) per hour, with no state filter. This is the narrow schema\'s best case (no pivot).',
+    note: 'avg(t_outdoor) per hour, with no state filter: a core variable, present in every report. No pivot needed.',
     build: (s, p) => `SELECT toStartOfHour(ts) AS t, avg(t_outdoor) AS v
 FROM ${source(s, ['t_outdoor'], TIME, p)}
 WHERE ${TIME}
@@ -64,6 +82,10 @@ export function Schemas() {
 FROM system.parts
 WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow') AND active
 GROUP BY table ORDER BY table`, {})
+  // Pump-minutes per table: op_mode is a core variable, so it is in every report.
+  const minutes = useQuery<{ wide: number; narrow: number }>(
+    `SELECT (SELECT count() FROM heatpump.telemetry) AS wide,
+       (SELECT count() FROM heatpump.telemetry_narrow WHERE var = 'op_mode') AS narrow`, {})
   const [results, setResults] = useState<Record<string, Record<Schema, Result>>>({})
   const [running, setRunning] = useState(false)
 
@@ -92,15 +114,17 @@ GROUP BY table ORDER BY table`, {})
     <>
       <div className="card" style={{ marginBottom: 16 }}>
         <h2>Storage</h2>
-        <p className="sub">The same simulated data in both layouts. Each pump-minute is 1 wide row or 1,800 narrow rows.</p>
+        <p className="sub">The same simulated data in both layouts. Each pump-minute is 1 wide row (with 1,800 columns, mostly NULL)
+          or one narrow row per value the pump actually reported.</p>
         <table className="data">
           <thead><tr>
             <th>Table</th><th className="num">Rows</th><th className="num">Pump-minutes</th><th className="num">Compressed</th>
-            <th className="num">Uncompressed</th><th className="num">Ratio</th><th className="num">Bytes / pump-minute</th><th className="num">Parts</th>
+            <th className="num">Uncompressed</th><th className="num">Ratio</th><th className="num">Bytes / pump-minute</th><th className="num">Values / pump-minute</th><th className="num">Parts</th>
           </tr></thead>
           <tbody>
             {storage.data.map((r) => {
-              const pm = r.table === 'telemetry' ? r.rows : r.rows / 1800
+              const pm = (r.table === 'telemetry' ? minutes.data[0]?.wide : minutes.data[0]?.narrow) ?? NaN
+              const perMinute = r.table === 'telemetry_narrow' ? r.rows / pm : NaN
               return (
                 <tr key={r.table}>
                   <td>{r.table === 'telemetry' ? 'telemetry (wide)' : 'telemetry_narrow'}</td>
@@ -110,6 +134,7 @@ GROUP BY table ORDER BY table`, {})
                   <td className="num">{fmtBytes(r.uncompressed)}</td>
                   <td className="num">{fmtNum(r.uncompressed / r.compressed, 1)}×</td>
                   <td className="num">{fmtNum(r.compressed / pm)}</td>
+                  <td className="num">{r.table === 'telemetry' ? '1,800 columns' : `${fmtNum(perMinute)} (${fmtNum(100 * perMinute / 1800, 1)} %)`}</td>
                   <td className="num">{fmtNum(r.parts)}</td>
                 </tr>
               )

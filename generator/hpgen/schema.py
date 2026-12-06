@@ -15,7 +15,7 @@ def telemetry_ddl(db: str = DB, ttl_days: int = 180) -> str:
     ]
     for v in CATALOG:
         comment = v.description + (f" [{v.unit}]" if v.unit else "")
-        cols.append(f"    {v.name} {v.ch_type} COMMENT '{comment.replace(chr(39), '')}' {v.codec}")
+        cols.append(f"    {v.name} {v.column_type} COMMENT '{comment.replace(chr(39), '')}' {v.codec}")
     body = ",\n".join(cols)
     return f"""CREATE TABLE IF NOT EXISTS {db}.telemetry
 (
@@ -27,7 +27,7 @@ ORDER BY (pump_id, ts)
 TTL ts + INTERVAL {ttl_days} DAY
 -- Merge column by column: a horizontal merge of 1,800 columns buffers all of them at once.
 SETTINGS {TELEMETRY_SETTINGS}
-COMMENT 'One row per heat pump per minute; one column per data point (wide schema)'"""
+COMMENT 'One row per heat pump per minute; one column per data point, NULL when not reported (wide schema)'"""
 
 
 def narrow_ddl(db: str = DB, ttl_days: int = 180) -> str:
@@ -42,15 +42,18 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (var, pump_id, ts)
 TTL ts + INTERVAL {ttl_days} DAY
-COMMENT 'One row per heat pump per minute per data point (narrow / EAV schema)'"""
+COMMENT 'One row per reported data point per heat pump per minute (narrow / EAV schema)'"""
 
 
-def unpivot_select(db: str = DB) -> str:
-    """SELECT that turns wide rows into narrow rows, server-side (used by derive-narrow)."""
+def unpivot_select(where: str, db: str = DB) -> str:
+    """SELECT that turns wide rows into narrow rows, server-side (used by derive-narrow).
+
+    NULLs (values the pump did not send) get no narrow row at all.
+    """
     names = ", ".join(f"'{v.name}'" for v in CATALOG)
     values = ", ".join(f"toFloat64({v.name})" for v in CATALOG)
-    return (f"SELECT var, pump_id, ts, value FROM {db}.telemetry "
-            f"ARRAY JOIN [{names}] AS var, [{values}] AS value")
+    return (f"SELECT var, pump_id, ts, assumeNotNull(v) AS value FROM {db}.telemetry "
+            f"ARRAY JOIN [{names}] AS var, [{values}] AS v WHERE ({where}) AND v IS NOT NULL")
 
 
 def pumps_ddl(db: str = DB) -> str:

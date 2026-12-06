@@ -1,8 +1,10 @@
 # Heat pump fleet telemetry on ClickHouse
 
 A simulator and dashboard for a heat pump manufacturer: up to **100,000 heat pumps**, each
-reporting **1,800 data points once a minute** (300 states, 1,500 measurements and counters),
-stored in ClickHouse and explored through a React + Vite + TypeScript dashboard.
+reporting once a minute from a catalog of **1,800 data points** (300 states, 1,500 measurements
+and counters), stored in ClickHouse and explored through a React + Vite + TypeScript dashboard.
+Reports are **sparse**: at most 10% of the 1,800 variables are present in any one report
+(configurable with `--fill`), the rest are missing.
 
 ```
 generator/  Python simulator (numpy + pyarrow + clickhouse-connect) → INSERT … FORMAT Arrow
@@ -29,7 +31,8 @@ uv run hpgen backfill --days 2
 cd dashboard && npm install && npm run dev
 ```
 
-Then open http://localhost:5173. To keep data flowing while you demo:
+`--fill 0.05` (on `backfill` and `stream`) sets the maximum share of the 1,800 variables in one
+report; the default is `0.1`. Then open http://localhost:5173. To keep data flowing while you demo:
 
 ```bash
 uv run hpgen stream                    # continuous: one INSERT per minute, wall-clock aligned
@@ -41,7 +44,7 @@ uv run hpgen stream --speedup 60       # one simulated hour per real minute
 ClickHouse) if that data is less than 6 hours old; otherwise it starts at "now".
 
 **Full scale:** `hpgen init --pumps 100000 --drop`. One tick (100k rows × 1,802 columns)
-generates in ~1 s and inserts in ~12 s on a laptop, so live mode keeps up with real time.
+generates in ~1.5 s, so live mode keeps up with real time.
 The simulator holds ~0.6 GB of state per 100k pumps. For long backfills at full scale, run
 several `backfill` processes on disjoint `--start/--end` windows.
 
@@ -58,9 +61,9 @@ CLICKHOUSE_SECURE=true
 
 The demo always uses its own `heatpump` database (`CLICKHOUSE_DATABASE` is ignored).
 Inserts are sent as Arrow streams sorted by `(pump_id, ts)` with zstd-compressed buffers,
-which is ~1.9 KB per pump-minute on the wire. Upload bandwidth is therefore the limit for
-remote servers: 1,000 pumps need ~2 MB per minute live, and a 2-day backfill is ~5.5 GB
-(~20 min at 4–5 MB/s). Streaming 100k pumps live needs a sustained ~3 MB/s upstream.
+which is ~300 bytes per pump-minute on the wire at 10% fill (~460 bytes as narrow rows).
+1,000 pumps need ~0.3 MB per minute live, a 2-day backfill is ~0.9 GB (6.5 min to a dedicated
+Cloud service), and streaming 100k pumps live needs ~0.5 MB/s upstream.
 Real environment variables override `.env`, and `CH_HOST` / `CH_PORT` / `CH_USER` /
 `CH_PASSWORD` / `CH_SECURE` are short aliases. Without a `.env`, everything targets the local
 docker-compose server. The Vite proxy injects the credentials on the server side and forces
@@ -74,9 +77,16 @@ Every pump gets a model (6–16 kW), firmware, country and climate. Each minute:
 outdoor temperature (season + day/night + weather) → heating demand → an operating-mode state
 machine (standby / heating / DHW / cooling, defrost, backup heater, SG-Ready blocking, night
 silent mode, faults) → compressor frequency, flow/return temperatures, refrigerant pressures,
-power, heat and COP, and monotonic counters (Wh, starts, run minutes). The other ~1,700
+power, heat and COP, and monotonic counters (Wh, starts, run minutes). The other ~1,760
 variables are per-subsystem status registers and sensor channels that are coupled to compressor
 load and outdoor temperature.
+
+**Sparsity.** The 38 core variables are in every report. A generic variable is only present if
+the pump's model has that register (a fixed subset per model) and it was sent that minute (each
+register has its own rate, like report-on-change or every n minutes). Both are drawn from a fixed
+seed, so the same model always reports the same registers. Rows average 90% of `--fill` and never
+exceed it: at the default 10% that is ~162 of 1,800 values per pump-minute (7.6–10.0%). Missing
+values are `NULL` in the wide table and absent rows in the narrow one.
 
 Planted stories to find in the dashboard:
 
@@ -90,11 +100,12 @@ Planted stories to find in the dashboard:
 ## Schema design: wide vs. narrow vs. map
 
 The workload decides it. The access pattern is *"filter by a state column, aggregate one or a
-few measurements, over one pump or a set of pumps, over a time range"*. Every row (a pump-minute)
-always carries the full set of variables, and the catalog changes rarely (firmware releases).
+few measurements, over one pump or a set of pumps, over a time range"*. The catalog changes
+rarely (firmware releases). A report holds the core variables plus a sparse, model-dependent
+subset of the rest: at most 10% of the 1,800.
 
 **Volume:** 100,000 pumps × 1/min = 1,667 rows/s = **144 M rows/day** in a wide table;
-× 1,800 values = **3 M values/s = 259 B values/day**.
+× at most 180 values = **≤ 300 k values/s = ≤ 26 B values/day** (259 B if every slot were filled).
 
 ### 1. Wide table — one column per variable (chosen)
 
@@ -123,9 +134,24 @@ GROUP BY t
 - **Inserts are wide:** every insert writes ~3,600 files per part. Insert in big batches
   (≥ 10k rows, one per minute or per batch flush), not row by row. Use async inserts if
   devices push directly.
-- **Sparse variables:** model-specific variables are stored as defaults (0) for other
-  models. Sparse/constant columns compress to almost nothing, so this costs little. Avoid
-  `Nullable` unless "missing" must differ from 0.
+- **Sparse variables:** the 1,762 non-core columns are `Nullable`, because "not reported" must
+  differ from a real 0 (binary states are 0 half the time) and `avg()` must skip it. Measured at
+  8% fill on 26.8 (500k rows × 200 columns):
+
+  | Layout | Compressed | Read for one column | Correct `avg`? |
+  |---|---|---|---|
+  | `Nullable(Float32)`, Delta + ZSTD (used) | 33.9 MB | 2.5 MB | yes |
+  | `Nullable(Float32)`, ZSTD | 31.3 MB | 2.5 MB | yes |
+  | `Float32`, 0 = missing | 23.3 MB | 2.0 MB | no |
+  | `Float32`, 0 = missing, sparse serialization | **11.4 MB** | **0.3 MB** | no |
+  | `JSON` (only present paths) | 22–27 MB | 4.8 MB | yes |
+
+  ClickHouse's sparse serialization (only non-default values stored) halves storage and reads
+  9× less, but only for non-`Nullable` columns and only when the column's share of defaults is
+  above `ratio_of_defaults_for_sparse_serialization` (0.9375 by default, so lower it for 8–10%
+  fill). It is worth it for registers where 0 really means "nothing" (counters of rare events,
+  error registers). A `Nullable` stores a 0 under every NULL, which breaks the Delta sequence:
+  plain `ZSTD` is ~8% smaller for these columns.
 - **`SELECT *` is expensive** (1,800 columns), so list your columns.
 - **Avoid classic mutations.** `ALTER TABLE … DELETE/UPDATE` rewrites parts with all 1,800
   columns at once. In testing it hit a 12 GB memory limit on a 3 M-row table. Use
@@ -142,13 +168,14 @@ ORDER BY (var, pump_id, ts)
 
 **Pros**
 - Fully schema-less: new variables need no DDL.
-- Sparse data costs nothing (absent = no row).
-- "One variable over all pumps" is a contiguous range scan.
+- Sparse data costs nothing (absent = no row). At 10% fill it is smaller than the wide table.
+- "One variable over all pumps" is a contiguous range scan, and for a sparse variable it reads
+  only the rows that exist.
 
 **Cons**
-- **1,800× the rows:** 259 B rows/day. `pump_id`, `ts` and `var` are repeated for every
-  value. Sorted columns compress well, but row count drives CPU for inserts, merges and
-  every aggregation.
+- **~160× the rows** at 10% fill (1,800× if dense): up to 26 B rows/day. `pump_id`, `ts` and
+  `var` are repeated for every value. Sorted columns compress well, but row count drives CPU for
+  inserts, merges and every aggregation.
 - **The core use case needs a pivot.** "measurement where state = x" means correlating two
   rows: `GROUP BY pump_id, ts` with `anyIf(value, var = 'compressor_on')` and
   `avgIf(value, var = 'cop')`, or a self-join. Both read and shuffle far more data than the
@@ -158,12 +185,13 @@ ORDER BY (var, pump_id, ts)
   codecs.
 
 **Use it when** the variable set is open-ended (thousands of optional, model-specific
-points), or as a secondary table for rarely used diagnostics.
+points), queries mostly touch one variable at a time, or as a secondary table for rarely used
+diagnostics.
 
 **Try it:** this repo also implements the narrow schema (`heatpump.telemetry_narrow`, same
 data) as a live alternative. Switch the dashboard header from *Wide* to *Narrow*, and every
 panel runs the same question against the narrow table. The *Schemas* tab compares storage and
-runs four reference queries on both. See [Narrow alternative](#narrow-alternative) below.
+runs six reference queries on both. See [Narrow alternative](#narrow-alternative) below.
 
 ### 3. Map attributes ("OTel/log style") — `Map(LowCardinality(String), Float32)`
 
@@ -192,32 +220,37 @@ CREATE TABLE telemetry_map (
 - Bloom-filter indexes on `mapKeys` / `mapValues` only help *find rows that contain a key or
   value* (needle-in-haystack, as in logs). They do nothing for "aggregate this key over
   everything", which is this workload.
-- Maps fit sparse, low-volume, open-ended tags. They do not fit 1,500 dense metrics.
+- Maps fit sparse, low-volume, open-ended tags. Sparsity makes the map smaller (~160 entries
+  instead of 1,800), but reading one key still reads all of them.
 
 ### 4. Worth knowing: the `JSON` type
 
 ClickHouse's native `JSON` column type (GA since 25.3) stores each path as its own subcolumn.
-That gives map-like flexibility with wide-table-like reads of a single path. With 1,800 dense
-paths you would declare them as typed hints or raise `max_dynamic_paths` (default 1024),
-which is effectively a wide table described in a different way, with more insert-time parsing.
-It is a good fit for the long tail of optional or model-specific variables.
+That gives map-like flexibility with wide-table-like reads of a single path, and an absent path
+costs nothing. With sparse reports it becomes a real contender: in the test above it was as
+small as the zero-default wide table and correct about missing values, at the cost of ~2× the
+bytes read per path and more insert-time parsing. With 1,800 possible paths raise
+`max_dynamic_paths` (default 1024), or declare the frequently queried ones as typed hints.
 
 ### Recommendation
 
-**Wide table for the known catalog** (this repo). If the variable set later becomes truly open
-or highly model-specific, keep the wide table for the core set that is queried often (the few
-hundred variables dashboards and analytics use), and put the long tail in a `JSON` column or a
-narrow side table.
+**Wide table for the known catalog** (this repo), with `Nullable` columns for the sparse part.
+The core use case combines variables of the same pump-minute, and the wide table does that
+without a pivot. Sparsity narrows the gap: at 10% fill the narrow table is 18% smaller and wins
+single sparse-variable scans. If the long tail grows or becomes open-ended, keep the wide table
+for the core set that is queried often, and move the long tail into a `JSON` column or a narrow
+side table.
 
 ### Measured on the simulated data
 
-2 days × 1,000 pumps = 2.88 M rows: **4.3 GiB compressed / 17 GiB raw (4×), ~1.6 KB per
-pump-minute.** By type: states 58×, counters 19×, measurements 3.8×. At 100k pumps that
-extrapolates to ~230 GB/day. This is pessimistic, because the generic sensor channels carry
-synthetic random noise. Real sensor data with sample-and-hold registers usually compresses far
-better. Codec choice was measured too: on quantised floats, `Delta + ZSTD` beat `Gorilla` (3.6× vs
-2.1×) and plain ZSTD (3.0×). A typical explorer query over the full 2 days (3 of 1,802 columns)
-runs in ~70 ms and reads ~15 MB.
+2 days × 1,000 pumps = 2.88 M rows at 10% fill: **883 MB compressed / 22 GB raw (25×),
+~320 bytes per pump-minute** (the earlier dense run was 1.6 KB). By group: 38 core columns
+66 MB (4.8×), 288 generic states 36 MB (43×), 1,474 generic measurements 741 MB (27×). At 100k
+pumps that extrapolates to ~45 GB/day. The generic sensor channels carry synthetic random noise,
+so real data with sample-and-hold registers would compress better. Codec choice (measured on
+the dense data): on quantised floats `Delta + ZSTD` beat `Gorilla` (3.6× vs 2.1×) and plain
+ZSTD (3.0×). A typical explorer query over 24 h (3 of 1,802 columns) runs in ~50 ms and reads
+~21 MB.
 
 ### What else is in the schema
 
@@ -234,7 +267,8 @@ resolution.
 
 ## Narrow alternative
 
-`telemetry_narrow` holds the same data as `telemetry`, one row per pump × minute × variable:
+`telemetry_narrow` holds the same data as `telemetry`, one row per value a pump reported
+(NULLs in the wide table have no row):
 
 ```sql
 CREATE TABLE heatpump.telemetry_narrow (
@@ -251,10 +285,10 @@ uv run hpgen stream                  # live: writes to both tables once telemetr
 uv run hpgen backfill --schema both  # or narrow-only: --schema narrow
 ```
 
-`derive-narrow` runs `INSERT INTO telemetry_narrow SELECT … FROM telemetry ARRAY JOIN …` one hour
-at a time, so nothing crosses the network. It is resumable (it re-does the last hour started)
-and retries on transient memory errors. On the shared 7 GB Cloud service it takes ~50 s per
-hour of data for 1,000 pumps. Uploading the narrow rows from the client would take far longer.
+`derive-narrow` runs `INSERT INTO telemetry_narrow SELECT … FROM telemetry ARRAY JOIN … WHERE
+value IS NOT NULL` one hour at a time, so nothing crosses the network. It is resumable (it re-does
+the last hour started) and retries on transient memory errors. On a dedicated 2 × 16 GB Cloud
+service it takes 8–18 s per hour of data for 1,000 pumps (15 min for 2 days).
 
 **How the dashboard queries it.** In narrow mode every panel gets its rows from a pivot that
 rebuilds only the variables the panel needs as columns:
@@ -262,45 +296,59 @@ rebuilds only the variables the panel needs as columns:
 ```sql
 SELECT … FROM (
   SELECT pump_id, ts,
-         anyIf(value, var = 'cop')            AS cop,
-         anyIf(value, var = 'compressor_on')  AS compressor_on,
-         anyIf(value, var = 'defrost_active') AS defrost_active
+         anyIf(value, var = 'cop')                        AS cop,
+         anyIf(value, var = 'compressor_on')              AS compressor_on,
+         anyIf(toNullable(value), var = 'm_sensor_0008')  AS m_sensor_0008
   FROM heatpump.telemetry_narrow
-  WHERE var IN ['cop', 'compressor_on', 'defrost_active'] AND ts >= … AND ts < …
+  WHERE var IN ['cop', 'compressor_on', 'm_sensor_0008'] AND ts >= … AND ts < …
   GROUP BY pump_id, ts
-) WHERE compressor_on = 1 AND defrost_active = 0 …
+) WHERE compressor_on = 1 …
 ```
 
-The outer query is identical to the wide one (see `dashboard/src/source.ts`). A panel that
-needs a single variable skips the GROUP BY: that is the narrow schema's best case.
+The outer query is identical to the wide one (see `dashboard/src/source.ts`). Non-core
+variables go through `toNullable`, so a pump-minute without that value yields `NULL` (as in the
+wide table) instead of `anyIf`'s default 0. A panel that needs a single variable skips the GROUP
+BY: that is the narrow schema's best case.
 
-**Measured** on ClickHouse Cloud (3 × 7 GB replicas, shared with other workloads), 1,000 pumps,
-same 2 days in both tables (5.4 B narrow rows = 3.0 M wide rows × 1,800), queries over 24 h.
-Rows, bytes and memory come from ClickHouse's own statistics and are stable from run to run.
-Times are two consecutive runs and vary a lot on a shared service. Rerun them in the
-dashboard's *Schemas* tab.
+**Measured** on a dedicated ClickHouse Cloud service (2 × 16 GB replicas, 26.8, no other
+workloads, no live inserts), 1,000 pumps, 2 days at 10% fill in both tables (2.88 M wide rows,
+466.5 M narrow rows = the wide table's non-NULL values), queries over the last 24 h. Rows, bytes
+and memory come from ClickHouse's own statistics and are the same on every run. Times are the
+range of three warm runs (the first, cold run was up to 6× slower). Rerun them in the dashboard's
+*Schemas* tab.
 
 | | Wide | Narrow |
 |---|---|---|
-| Storage | 4.6 GB, 1.6 KB per pump-minute (3.8× compression) | 6.0 GB, 2.2 KB per pump-minute (130 GB raw, 21.5× compression) |
-| State filter + measurement, all pumps | 2.4 M rows, 21 MB, 7 MB memory, 49–88 ms | 3.2× rows, 6× bytes, **31× memory**, 250–650 ms |
-| One pump, 8 variables | 17 k rows, 0.5 MB, 8 MB memory, 100–250 ms | 43–90× rows, 24–36× bytes, 1.1–1.5× memory, 30–480 ms |
-| Fleet KPI by firmware (join) | 2.4 M rows, 21 MB, 8 MB memory, 60–150 ms | 2.2× rows, 4× bytes, **17× memory**, 190–330 ms |
-| One variable, all pumps (no pivot) | 2.4 M rows, 18 MB, 7 MB memory, 30–85 ms | 1.1× rows, 1.9× bytes, 1.0× memory, 480–770 ms |
+| Storage | 883 MB, 321 bytes per pump-minute (22 GB raw, 25×) | **725 MB, 264 bytes** per pump-minute (11 GB raw, 15×), 162 rows per pump-minute |
+| State filter + measurement, all pumps (core) | 2.4 M rows, 21 MB, 17 MB memory, 52–54 ms | 2.6× rows, 4.7× bytes, **10–11× memory**, 150–170 ms |
+| One pump, 8 core variables | 7.8 k rows, 0.2 MB, 34 MB memory, 33–61 ms | 89–93× rows, 62–64× bytes, 1.6–1.8× memory, 30–330 ms |
+| Fleet KPI by firmware (join) | 2.5 M rows, 21 MB, 12 MB memory, 58–76 ms | 1.7× rows, 3.1× bytes, **10–11× memory**, 126–130 ms |
+| Sparse measurement + state filter | 2.4 M rows, 22 MB, 12 MB memory, 38–39 ms | 0.9× rows, 1.6× bytes, **10–12× memory**, 94–165 ms |
+| One sparse variable, all pumps (no pivot) | 2.5 M rows, 21 MB, 11 MB memory, 33–44 ms | **0.1× rows, 0.1× bytes**, 5× memory, 18–37 ms |
+| One core variable, all pumps (no pivot) | 2.5 M rows, 19 MB, 15 MB memory, 35–38 ms | 0.8× rows, 1.4× bytes, 4× memory, 33–36 ms |
 
-Even in its best case (one variable, no pivot) the narrow table reads more data: it reads
-`pump_id`, `ts` and `var` for every value instead of just the value column. The pivot's
-`GROUP BY pump_id, ts` costs the most memory: 31× for the core use case, and it grows
-with the number of pumps × minutes in the window. That is what limits how far narrow scales
-on a small service.
+`m_sensor_0008`, the sparse measurement, is in ~5% of reports.
 
-Loading: `derive-narrow` took 61 minutes server-side for 2 days of 1,000 pumps (13 retries
-on memory-limit errors caused by other workloads). Live, each minute costs 3 MB upload for
-wide and 5 MB for narrow.
+What sparsity changes, compared with the earlier dense run (shared 3 × 7 GB service, 1,800 values
+per pump-minute):
 
-Narrow pays most when variables of one pump are combined: `ORDER BY (var, pump_id, ts)`
-spreads one pump's 1,800 values over 1,800 key ranges, and every combination needs the
-pivot's GROUP BY.
+- **Storage flips.** Dense, narrow was 30% larger than wide (6.0 vs 4.6 GB). At 10% fill it is
+  18% smaller, because the wide table still stores a value slot and a NULL-map byte for every
+  missing value.
+- **Narrow wins the single sparse variable**: it reads only the ~5% of rows that exist, while
+  the wide `Nullable` column is read in full (values + NULL map). Time is about equal at this
+  size, both around 20–40 ms.
+- **The pivot still costs the core use case.** Any query that combines variables of one
+  pump-minute (state filter + measurement, the join KPI) needs `GROUP BY pump_id, ts`: 10–12× the
+  memory and 2–4× the time of the wide query. On the dedicated service the memory ratio fell from
+  31× to ~10×, but it still grows with pumps × minutes in the window.
+- **One pump stays worst for narrow in bytes:** `ORDER BY (var, pump_id, ts)` spreads one pump's
+  values over one key range per variable, so it reads ~90× the rows. At this data size it is
+  still fast.
+
+Loading: the wide backfill took 6.5 min for 2 days (30k rows per insert, ~3.3 s each), and
+`derive-narrow` 15 min with no retries. Live, each minute of 1,000 pumps costs ~0.3 MB upload for
+wide and ~0.46 MB for narrow.
 
 ## Dashboard
 
@@ -312,7 +360,7 @@ pivot's GROUP BY.
   top/bottom pumps.
 - **Pump detail:** operating-mode timeline, temperatures, power, COP and counter deltas for
   one pump.
-- **Schemas:** storage of the wide vs. narrow table, and four reference queries run against
+- **Schemas:** storage of the wide vs. narrow table, and six reference queries run against
   both with time, rows/bytes read and peak memory.
 - **Schema switch (header):** *Wide* or *Narrow*. Every panel above then queries that
   table. The choice is remembered per browser.

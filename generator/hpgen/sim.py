@@ -1,7 +1,9 @@
 """Vectorised heat pump fleet simulator.
 
-One call to `Simulator.tick(minute)` produces one row per pump (all 1,800
-variables) as a pyarrow Table. Everything is numpy-vectorised across pumps, so
+One call to `Simulator.tick(minute)` produces one row per pump (1,800 columns)
+as a pyarrow Table. Rows are sparse: the core variables are always present, a
+generic one only when the pump's model has it and it was sent that minute, so on
+most `fill` (default 10%) of the 1,800 columns hold a value and the rest are NULL. Everything is numpy-vectorised across pumps, so
 a tick for 100,000 pumps takes on the order of a second.
 
 Core variables follow a simple but coherent physical model:
@@ -26,9 +28,34 @@ from .fleet import COUNTRIES, FIRMWARES, Fleet
 
 F32 = np.float32
 CHUNK = 128  # generic measurements are computed in chunks of variables to bound memory
+DEFAULT_FILL = 0.10  # maximum share of the 1,800 variables present in one report
+FILL_MEAN = 0.9      # rows average this fraction of the maximum; the rest is headroom for variance
 
 ERROR_CHOICES = np.array([101, 202, 303, 404, 505], dtype=np.uint16)
 ERROR_WEIGHTS = np.array([0.2, 0.25, 0.2, 0.2, 0.15])
+
+
+def report_probabilities(fill: float, n_models: int, seed: int = 7) -> np.ndarray:
+    """P(generic variable v is in a report) per pump model, shape (n_generic, n_models).
+
+    Two effects make a row sparse, as on real controllers:
+      * applicability: a model only has some of the registers (fixed per model)
+      * reporting: an applicable register is sent with its own rate (on change, or every n minutes)
+    Both are drawn from a fixed seed, so every run reports the same variables per model.
+    `fill` is the expected share of present values per row, core variables included.
+    """
+    if not 0 < fill <= 1:
+        raise ValueError("fill must be in (0, 1]")
+    n_generic = len(GENERIC_STATES) + len(GENERIC_MEASUREMENTS)
+    n_core = len(CATALOG) - n_generic
+    g = float(np.clip((fill * len(CATALOG) - n_core) / n_generic, 0, 1))  # needed share of generics
+    rng = np.random.default_rng(seed)
+    applicable_share = min(1.0, 2 * g)
+    applicable = rng.random((n_generic, n_models)) < applicable_share
+    m = g / applicable_share if applicable_share else 0.0  # mean rate among applicable registers
+    u = rng.random(n_generic)
+    rate = 2 * m * u if m <= 0.5 else (2 * m - 1) + (2 - 2 * m) * u  # uniform with mean m, within [0, 1]
+    return (applicable * rate[:, None]).astype(F32)
 
 
 def _q(x: np.ndarray, res: float) -> np.ndarray:
@@ -37,7 +64,8 @@ def _q(x: np.ndarray, res: float) -> np.ndarray:
 
 
 class Simulator:
-    def __init__(self, fleet: Fleet, start_minute: int, seed: int = 1, counters: dict | None = None):
+    def __init__(self, fleet: Fleet, start_minute: int, seed: int = 1, counters: dict | None = None,
+                 fill: float = DEFAULT_FILL):
         self.f = fleet
         P = fleet.n
         self.rng = rng = np.random.default_rng(seed + start_minute // 60)
@@ -85,6 +113,10 @@ class Simulator:
         self.pump_factor = rng.standard_normal(P).astype(F32)[None, :]
         self.gm_ar = np.zeros((len(g), P), F32)
 
+        mean_fill = fill if fill >= 1 else fill * FILL_MEAN
+        self.report_p = report_probabilities(mean_fill, int(fleet.model_idx.max()) + 1)
+        n_core = len(CORE_STATES) + len(CORE_MEASUREMENTS)
+        self.max_generic = max(int(fill * len(CATALOG)) - n_core, 0)  # hard cap per row
         self.names = ["pump_id", "ts", *[v.name for v in CATALOG]]
 
     # ------------------------------------------------------------------ core
@@ -290,15 +322,33 @@ class Simulator:
             x *= res
         return out
 
+    def _missing(self) -> np.ndarray:
+        """(n_generic, n_pumps) mask of generic values NOT reported this minute."""
+        P = self.f.n
+        n = self.report_p.shape[0]
+        out = np.empty((n, P), bool)
+        for s in range(0, n, CHUNK):
+            e = min(s + CHUNK, n)
+            out[s:e] = self.rng.random((e - s, P), dtype=F32) >= self.report_p[s:e][:, self.f.model_idx]
+        # enforce the ceiling: drop random extra values from the (few) rows above it
+        excess = (n - out.sum(axis=0)) - self.max_generic
+        for p in np.nonzero(excess > 0)[0]:
+            drop = self.rng.choice(np.nonzero(~out[:, p])[0], excess[p], replace=False)
+            out[drop, p] = True
+        return out
+
     # ------------------------------------------------------------------ tick
     def tick(self, minute: int) -> pa.Table:
         core = self._core(minute)
+        # The underlying signals evolve every minute; the mask only decides what was sent.
         gs = self._generic_states(core["compressor_on"].astype(bool))
         gm = self._generic_measurements()
+        missing = self._missing()
+        ns = gs.shape[0]
         ts = pa.array(minute + self.f.report_offset_s, type=pa.timestamp("s"))
         arrays = [pa.array(self.f.pump_id), ts]
         arrays += [pa.array(core[v.name]) for v in CORE_STATES]
         arrays += [pa.array(core[v.name]) for v in CORE_MEASUREMENTS]
-        arrays += [pa.array(gs[i]) for i in range(gs.shape[0])]
-        arrays += [pa.array(gm[i]) for i in range(gm.shape[0])]
+        arrays += [pa.array(gs[i], mask=missing[i]) for i in range(ns)]
+        arrays += [pa.array(gm[i], mask=missing[ns + i]) for i in range(gm.shape[0])]
         return pa.Table.from_arrays(arrays, names=self.names)
