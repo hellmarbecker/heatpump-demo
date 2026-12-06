@@ -350,6 +350,42 @@ Loading: the wide backfill took 6.5 min for 2 days (30k rows per insert, ~3.3 s 
 `derive-narrow` 15 min with no retries. Live, each minute of 1,000 pumps costs ~0.3 MB upload for
 wide and ~0.46 MB for narrow.
 
+**Background merges.** Measured from `system.part_log` on the same service, over every merge of
+both tables since creation (backfill, `derive-narrow` and ~2 h of streaming). Both tables hold the
+same 2.98 M pump-minutes.
+
+| | Wide | Narrow | Wide / narrow |
+|---|---|---|---|
+| Merges | 41 | 43 | |
+| Merge time | 1,073 s | 188 s | 5.7× |
+| CPU | 1,035 s (~350 µs per pump-minute) | 170 s (~57 µs per pump-minute) | 6.1× |
+| Read (uncompressed) | 44.9 GiB | 18.4 GiB | 2.4× |
+| Written (compressed) | 3.7 GiB (~4× table size) | 1.3 GiB (~1.7× table size) | 2.9× |
+| Peak memory per merge | 537 MiB (avg 152 MiB) | 169 MiB (avg 119 MiB) | 3.2× |
+
+The ratio holds in steady-state streaming: over 30 minutes, wide merges took ~260 µs of CPU per
+pump-minute and narrow ~48 µs, so it isn't an effect of the initial load.
+
+- **Why wide costs more:** each wide part has ~3,600 column streams (1,762 `Nullable` columns
+  plus their NULL maps). Every merge decompresses, merges and recompresses all of them, even when
+  90% are NULL. Narrow parts have four columns.
+- **Memory depends on the merge algorithm.** Horizontal merges keep a buffer per stream open at
+  once and peak at 537 MiB on the wide table. Vertical merges (one column at a time) peak at
+  ~140 MiB but took 95% of the wide merge time. Narrow merges need ~170 MiB either way. Keep
+  vertical merges enabled for the wide table (the default).
+- **Write amplification:** wide parts were rewritten ~4× their final size, narrow ~1.7×. Part of
+  this is how the data was loaded (245 small wide backfill parts, large `derive-narrow` blocks),
+  but the steady-state gap is the same.
+- **At full scale** (100k pumps, 100k pump-minutes per minute), extrapolating these per
+  pump-minute rates: wide merges need ~0.6–1 core continuously, narrow ~0.1–0.2 core, rising
+  somewhat as parts reach higher merge levels. Wide merges peak at ~0.5 GiB each, so several
+  concurrent merges take a few GiB of a 16 GiB replica; narrow stays under 200 MiB per merge.
+
+Merges are the narrow schema's clearest advantage, but they cost the wide table less than one
+core at this scale, while the pivot costs every core-use-case query 10× the memory. So the
+recommendation stays: wide, with merge capacity planned for it, and a narrow side table if the
+long tail of rare variables grows.
+
 ## Dashboard
 
 - **Fleet overview:** live KPIs (last 10 minutes), fleet load vs. heat delivered,
