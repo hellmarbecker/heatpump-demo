@@ -274,16 +274,29 @@ SELECT … FROM (
 The outer query is identical to the wide one (see `dashboard/src/source.ts`). A panel that
 needs a single variable skips the GROUP BY: that is the narrow schema's best case.
 
-**Preliminary comparison** (1,000 pumps; only the first ~4.5 h of narrow data loaded so far;
-rerun live in the dashboard's *Schemas* tab):
+**Measured** on ClickHouse Cloud (3 × 7 GB replicas, shared with other workloads), 1,000 pumps,
+same 2 days in both tables (5.4 B narrow rows = 3.0 M wide rows × 1,800), queries over 24 h.
+Rows, bytes and memory come from ClickHouse's own statistics and are stable from run to run.
+Times are two consecutive runs and vary a lot on a shared service. Rerun them in the
+dashboard's *Schemas* tab.
 
 | | Wide | Narrow |
 |---|---|---|
-| Storage per pump-minute | 1.6 KB (3.9× compression) | 2.3 KB (raw 20× larger, 20.5× compression) |
-| State filter + measurement, all pumps | 57 ms, 350k rows | 59 ms, 2.9× rows, 5× memory |
-| One pump, 8 variables | 14 ms, 5k rows | 159 ms, 146× rows |
-| Fleet KPI by firmware (join) | 107 ms | 122 ms, 3.3× memory |
-| One variable, all pumps (no pivot) | 37 ms | 132 ms |
+| Storage | 4.6 GB, 1.6 KB per pump-minute (3.8× compression) | 6.0 GB, 2.2 KB per pump-minute (130 GB raw, 21.5× compression) |
+| State filter + measurement, all pumps | 2.4 M rows, 21 MB, 7 MB memory, 49–88 ms | 3.2× rows, 6× bytes, **31× memory**, 250–650 ms |
+| One pump, 8 variables | 17 k rows, 0.5 MB, 8 MB memory, 100–250 ms | 43–90× rows, 24–36× bytes, 1.1–1.5× memory, 30–480 ms |
+| Fleet KPI by firmware (join) | 2.4 M rows, 21 MB, 8 MB memory, 60–150 ms | 2.2× rows, 4× bytes, **17× memory**, 190–330 ms |
+| One variable, all pumps (no pivot) | 2.4 M rows, 18 MB, 7 MB memory, 30–85 ms | 1.1× rows, 1.9× bytes, 1.0× memory, 480–770 ms |
+
+Even in its best case (one variable, no pivot) the narrow table reads more data: it reads
+`pump_id`, `ts` and `var` for every value instead of just the value column. The pivot's
+`GROUP BY pump_id, ts` costs the most memory: 31× for the core use case, and it grows
+with the number of pumps × minutes in the window. That is what limits how far narrow scales
+on a small service.
+
+Loading: `derive-narrow` took 61 minutes server-side for 2 days of 1,000 pumps (13 retries
+on memory-limit errors caused by other workloads). Live, each minute costs 3 MB upload for
+wide and 5 MB for narrow.
 
 Narrow pays most when variables of one pump are combined: `ORDER BY (var, pump_id, ts)`
 spreads one pump's 1,800 values over 1,800 key ranges, and every combination needs the
