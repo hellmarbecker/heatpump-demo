@@ -30,6 +30,29 @@ SETTINGS {TELEMETRY_SETTINGS}
 COMMENT 'One row per heat pump per minute; one column per data point (wide schema)'"""
 
 
+def narrow_ddl(db: str = DB, ttl_days: int = 180) -> str:
+    return f"""CREATE TABLE IF NOT EXISTS {db}.telemetry_narrow
+(
+    var LowCardinality(String) COMMENT 'Variable name, see variables.name',
+    pump_id UInt32,
+    ts DateTime CODEC(Delta, ZSTD(1)),
+    value Float64 CODEC(Delta, ZSTD(1)) COMMENT 'States, counters and measurements all as Float64'
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (var, pump_id, ts)
+TTL ts + INTERVAL {ttl_days} DAY
+COMMENT 'One row per heat pump per minute per data point (narrow / EAV schema)'"""
+
+
+def unpivot_select(db: str = DB) -> str:
+    """SELECT that turns wide rows into narrow rows, server-side (used by derive-narrow)."""
+    names = ", ".join(f"'{v.name}'" for v in CATALOG)
+    values = ", ".join(f"toFloat64({v.name})" for v in CATALOG)
+    return (f"SELECT var, pump_id, ts, value FROM {db}.telemetry "
+            f"ARRAY JOIN [{names}] AS var, [{values}] AS value")
+
+
 def pumps_ddl(db: str = DB) -> str:
     return f"""CREATE TABLE IF NOT EXISTS {db}.pumps
 (
@@ -72,6 +95,7 @@ def all_ddl(db: str = DB) -> list[str]:
         pumps_ddl(db),
         variables_ddl(db),
         telemetry_ddl(db),
+        narrow_ddl(db),
     ]
 
 

@@ -1,0 +1,167 @@
+import { useState } from 'react'
+import { fmtBytes, fmtNum, query, type Params, type QueryStats } from '../ch'
+import { QueryInfo } from '../components/QueryInfo'
+import { source, type Schema } from '../source'
+import { useQuery } from '../useQuery'
+
+interface Storage { table: string; rows: number; compressed: number; uncompressed: number; parts: number; lo: number; hi: number }
+
+const TIME = 'ts >= {from:DateTime} AND ts < {to:DateTime}'
+
+/** The same question asked of both schemas. Each builds its SQL via source(). */
+const SCENARIOS: { key: string; title: string; note: string; build: (schema: Schema, p: Params) => string }[] = [
+  {
+    key: 'core',
+    title: 'State filter + measurement, all pumps',
+    note: 'avg(cop) per 15 min where compressor_on = 1 and defrost_active = 0, which is the core use case.',
+    build: (s, p) => `SELECT toStartOfInterval(ts, INTERVAL 15 MINUTE) AS t, avg(cop) AS v
+FROM ${source(s, ['cop', 'compressor_on', 'defrost_active'], TIME, p)}
+WHERE ${TIME} AND compressor_on = 1 AND defrost_active = 0
+GROUP BY t ORDER BY t`,
+  },
+  {
+    key: 'pump',
+    title: 'One pump, 8 variables',
+    note: 'The pump detail page: temperatures, power and COP for pump #1.',
+    build: (s, p) => {
+      p.pump = 1
+      const f = `pump_id = {pump:UInt32} AND ${TIME}`
+      return `SELECT toStartOfInterval(ts, INTERVAL 15 MINUTE) AS t,
+       avg(t_outdoor), avg(t_flow), avg(t_return), avg(t_dhw), avg(power_in), avg(heat_out), avgIf(cop, compressor_on = 1)
+FROM ${source(s, ['t_outdoor', 't_flow', 't_return', 't_dhw', 'power_in', 'heat_out', 'cop', 'compressor_on'], f, p)}
+WHERE ${f}
+GROUP BY t ORDER BY t`
+    },
+  },
+  {
+    key: 'fleet',
+    title: 'Fleet KPI by firmware (join)',
+    note: 'Defrost share of run time by firmware, joined to the pumps table.',
+    build: (s, p) => `SELECT p.firmware, 100 * sumIf(defrost_active, compressor_on = 1) / countIf(compressor_on = 1) AS v
+FROM ${source(s, ['defrost_active', 'compressor_on'], TIME, p)} AS t
+INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
+WHERE t.ts >= {from:DateTime} AND t.ts < {to:DateTime}
+GROUP BY p.firmware ORDER BY p.firmware`,
+  },
+  {
+    key: 'one',
+    title: 'One variable, all pumps',
+    note: 'avg(t_outdoor) per hour, with no state filter. This is the narrow schema\'s best case (no pivot).',
+    build: (s, p) => `SELECT toStartOfHour(ts) AS t, avg(t_outdoor) AS v
+FROM ${source(s, ['t_outdoor'], TIME, p)}
+WHERE ${TIME}
+GROUP BY t ORDER BY t`,
+  },
+]
+
+type Result = { stats?: QueryStats; error?: string }
+
+export function Schemas() {
+  const storage = useQuery<Storage>(
+    `SELECT table, sum(rows) AS rows, sum(data_compressed_bytes) AS compressed,
+       sum(data_uncompressed_bytes) AS uncompressed, count() AS parts,
+       toUnixTimestamp(min(min_time)) AS lo, toUnixTimestamp(max(max_time)) AS hi
+FROM system.parts
+WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow') AND active
+GROUP BY table ORDER BY table`, {})
+  const [results, setResults] = useState<Record<string, Record<Schema, Result>>>({})
+  const [running, setRunning] = useState(false)
+
+  const wide = storage.data.find((r) => r.table === 'telemetry')
+  const narrow = storage.data.find((r) => r.table === 'telemetry_narrow')
+  // Benchmark window: the last 24 h that both tables cover.
+  const to = wide && narrow ? Math.min(wide.hi, narrow.hi) + 1 : 0
+  const from = wide && narrow ? Math.max(to - 86400, wide.lo, narrow.lo) : 0
+
+  async function run() {
+    setRunning(true)
+    setResults({})
+    for (const sc of SCENARIOS) {
+      for (const schema of ['wide', 'narrow'] as Schema[]) {
+        const p: Params = { from, to }
+        const sql = sc.build(schema, p)
+        let r: Result
+        try { r = { stats: (await query(sql, p)).statistics } } catch (e) { r = { error: String((e as Error).message) } }
+        setResults((prev) => ({ ...prev, [sc.key]: { ...prev[sc.key], [schema]: r } }))
+      }
+    }
+    setRunning(false)
+  }
+
+  return (
+    <>
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h2>Storage</h2>
+        <p className="sub">The same simulated data in both layouts. Each pump-minute is 1 wide row or 1,800 narrow rows.</p>
+        <table className="data">
+          <thead><tr>
+            <th>Table</th><th className="num">Rows</th><th className="num">Pump-minutes</th><th className="num">Compressed</th>
+            <th className="num">Uncompressed</th><th className="num">Ratio</th><th className="num">Bytes / pump-minute</th><th className="num">Parts</th>
+          </tr></thead>
+          <tbody>
+            {storage.data.map((r) => {
+              const pm = r.table === 'telemetry' ? r.rows : r.rows / 1800
+              return (
+                <tr key={r.table}>
+                  <td>{r.table === 'telemetry' ? 'telemetry (wide)' : 'telemetry_narrow'}</td>
+                  <td className="num">{fmtNum(r.rows)}</td>
+                  <td className="num">{fmtNum(pm)}</td>
+                  <td className="num">{fmtBytes(r.compressed)}</td>
+                  <td className="num">{fmtBytes(r.uncompressed)}</td>
+                  <td className="num">{fmtNum(r.uncompressed / r.compressed, 1)}×</td>
+                  <td className="num">{fmtNum(r.compressed / pm)}</td>
+                  <td className="num">{fmtNum(r.parts)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <p className="sub" style={{ marginTop: 8 }}>
+          Narrow row counts include rows hidden by lightweight deletes until the next merge. While <code>hpgen derive-narrow</code> is
+          running, the narrow table covers less time than the wide one.
+        </p>
+        <QueryInfo result={storage.result} />
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div>
+            <h2>Same question, both schemas</h2>
+            <p className="sub">
+              {from ? `Window: ${new Date(from * 1000).toLocaleString()} – ${new Date(to * 1000).toLocaleString()} (last 24 h covered by both tables). ` : ''}
+              Queries run one at a time; numbers are from ClickHouse's own statistics.
+            </p>
+          </div>
+          <button className="btn primary" disabled={running || !from} onClick={run}>{running ? 'Running…' : 'Run comparison'}</button>
+        </div>
+        <table className="data">
+          <thead><tr>
+            <th>Scenario</th><th>Schema</th><th className="num">Time</th><th className="num">Rows read</th>
+            <th className="num">Bytes read</th><th className="num">Peak memory</th>
+          </tr></thead>
+          <tbody>
+            {SCENARIOS.map((sc) => (['wide', 'narrow'] as Schema[]).map((schema, i) => {
+              const r = results[sc.key]?.[schema]
+              const w = results[sc.key]?.wide?.stats
+              const ratio = (a?: number, b?: number) => (schema === 'narrow' && a != null && b ? ` (${fmtNum(a / b, 1)}×)` : '')
+              return (
+                <tr key={sc.key + schema}>
+                  {i === 0 && <td rowSpan={2} style={{ maxWidth: 360 }}><b>{sc.title}</b><div className="muted">{sc.note}</div></td>}
+                  <td>{schema}</td>
+                  {r?.error ? <td colSpan={4} className="error">{r.error.slice(0, 160)}</td> : r?.stats ? (
+                    <>
+                      <td className="num">{fmtNum(r.stats.elapsed * 1000)} ms{ratio(r.stats.elapsed, w?.elapsed)}</td>
+                      <td className="num">{fmtNum(r.stats.rows_read)}{ratio(r.stats.rows_read, w?.rows_read)}</td>
+                      <td className="num">{fmtBytes(r.stats.bytes_read)}{ratio(r.stats.bytes_read, w?.bytes_read)}</td>
+                      <td className="num">{r.stats.memory_usage != null ? fmtBytes(r.stats.memory_usage) : '–'}{ratio(r.stats.memory_usage, w?.memory_usage)}</td>
+                    </>
+                  ) : <td colSpan={4} className="muted">{running ? '…' : '–'}</td>}
+                </tr>
+              )
+            }))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+}

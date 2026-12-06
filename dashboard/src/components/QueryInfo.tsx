@@ -9,7 +9,7 @@ export function QueryInfo({ result }: { result?: QueryResult<unknown> }) {
   return (
     <details className="qinfo">
       <summary>
-        {fmtNum(s.elapsed * 1000, 0)} ms · {fmtNum(s.rows_read)} rows · {fmtBytes(s.bytes_read)} read — show SQL
+        {fmtNum(s.elapsed * 1000, 0)} ms · {fmtNum(s.rows_read)} rows · {fmtBytes(s.bytes_read)} read{s.memory_usage != null ? ` · ${fmtBytes(s.memory_usage)} memory` : ''} — show SQL
       </summary>
       <pre>{result.sql.trim()}</pre>
       {params.length > 0 && (

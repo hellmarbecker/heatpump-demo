@@ -6,6 +6,8 @@
   hpgen stream                       live data, one insert per minute
   hpgen stream --flush-every 15      live data, uploaded in 15-minute batches
   hpgen stream --speedup 60          simulated clock runs 60x faster than real time
+  hpgen derive-narrow                fill the narrow table from the wide one (server-side)
+  hpgen stream --schema both         write every batch to the wide and the narrow table
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import pyarrow as pa
 
 from .config import settings
 from .fleet import build_fleet
-from .schema import DB, all_ddl, variable_rows
+from .schema import DB, all_ddl, unpivot_select, variable_rows
 from .sim import Simulator
 
 COUNTER_COLS = ["energy_in_wh", "heat_out_wh", "compressor_starts", "compressor_run_min", "defrost_count"]
@@ -47,6 +49,7 @@ def default_batch_rows() -> int:
     return 10_000 if is_remote() else 100_000
 
 
+SCHEMA_HELP = "target table(s); auto = wide, plus narrow once telemetry_narrow has data"
 RETRYABLE_CODES = ("Code: 241", "Code: 202", "Code: 252")  # memory limit, too many queries/parts
 
 
@@ -89,35 +92,82 @@ def last_counters(client, n: int, before: int) -> dict | None:
     }
 
 
-def insert(client, tables: list[pa.Table]) -> None:
-    """Upload as an Arrow stream with zstd-compressed buffers, sorted by the table key.
-
-    Sorting by (pump_id, ts) makes neighbouring values similar, so zstd shrinks the
-    payload ~3x (vs ~1.5x for LZ4 on time-major batches), and ClickHouse receives
-    the rows already in ORDER BY order.
-    """
-    t = pa.concat_tables(tables).sort_by([("pump_id", "ascending"), ("ts", "ascending")])
-    sink = pa.BufferOutputStream()
-    with pa.ipc.new_stream(sink, t.schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as w:
-        w.write_table(t)
-    payload = sink.getvalue().to_pybytes()
-    ins_settings = {"max_insert_threads": 1 if is_remote() else 4}
+def with_retry(what: str, fn) -> float:
+    """Run fn() with backoff on transient errors; returns the duration of the successful try."""
     for attempt in range(1, 7):
         t0 = time.time()
         try:
-            client.raw_insert(f"{DB}.telemetry", t.column_names, payload, settings=ins_settings, fmt="ArrowStream")
-            break
+            fn()
+            return time.time() - t0
         except (DatabaseError, OperationalError) as e:
-            # A failed INSERT commits nothing, so retrying cannot duplicate rows.
             msg = str(e)
             if attempt == 6 or not (isinstance(e, OperationalError) or any(c in msg for c in RETRYABLE_CODES)):
                 raise
             wait = min(10 * 2 ** (attempt - 1), 120)
-            log(f"  insert failed ({msg.split('DB::Exception:')[-1][:80].strip()}); retry {attempt} in {wait}s")
+            log(f"  {what} failed ({msg.split('DB::Exception:')[-1][:80].strip()}); retry {attempt} in {wait}s")
             time.sleep(wait)
-    dt = time.time() - t0
-    log(f"  inserted {t.num_rows:,} rows x {t.num_columns} cols ({len(payload) / 1e6:.0f} MB) "
-        f"in {dt:.1f}s ({len(payload) / 1e6 / dt:.1f} MB/s)")
+    raise AssertionError("unreachable")
+
+
+def upload(client, table: str, t: pa.Table) -> None:
+    """INSERT an Arrow table as an Arrow stream with zstd-compressed buffers.
+
+    A failed INSERT of a single stream commits nothing, so retrying cannot duplicate rows.
+    """
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, t.schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as w:
+        w.write_table(t)
+    payload = sink.getvalue().to_pybytes()
+    settings_ = {"max_insert_threads": 1 if is_remote() else 4}
+    dt = with_retry(f"insert into {table}", lambda: client.raw_insert(
+        f"{DB}.{table}", t.column_names, payload, settings=settings_, fmt="ArrowStream"))
+    log(f"  {table}: inserted {t.num_rows:,} rows x {t.num_columns} cols ({len(payload) / 1e6:.0f} MB) "
+        f"in {dt:.1f}s ({len(payload) / 1e6 / max(dt, 1e-3):.1f} MB/s)")
+
+
+def to_narrow(t: pa.Table) -> pa.Table:
+    """Unpivot a wide batch into (var, pump_id, ts, value): one row per data point."""
+    t = t.combine_chunks()
+    names = t.column_names[2:]
+    n, k = t.num_rows, len(names)
+    pump = np.tile(t.column("pump_id").to_numpy(), k)
+    ts = np.tile(t.column("ts").to_numpy(), k)
+    var = pa.DictionaryArray.from_arrays(
+        pa.array(np.repeat(np.arange(k, dtype=np.int16), n)), pa.array(names))
+    value = np.concatenate([t.column(c).to_numpy().astype(np.float64) for c in names])
+    return pa.table({"var": var, "pump_id": pump, "ts": pa.array(ts, type=pa.timestamp("s")), "value": value})
+
+
+def insert(client, tables: list[pa.Table], targets: list[str]) -> None:
+    """Write one batch of simulated pump-minutes to the wide and/or narrow table.
+
+    Rows are sorted by (pump_id, ts) first: neighbouring values are then similar, so zstd
+    shrinks the payload ~3x (vs ~1.5x for LZ4 on time-major batches).
+    """
+    t = pa.concat_tables(tables).sort_by([("pump_id", "ascending"), ("ts", "ascending")])
+    if "wide" in targets:
+        upload(client, "telemetry", t)
+    if "narrow" in targets:
+        upload(client, "telemetry_narrow", to_narrow(t))
+
+
+def resolve_targets(client, schema: str) -> list[str]:
+    if schema == "both":
+        return ["wide", "narrow"]
+    if schema in ("wide", "narrow"):
+        return [schema]
+    # auto: always wide; narrow too once it has been populated (e.g. by derive-narrow)
+    has_narrow = client.query(
+        f"SELECT count() > 0 FROM system.parts WHERE database = '{DB}' AND table = 'telemetry_narrow' AND active"
+    ).result_rows[0][0]
+    return ["wide", "narrow"] if has_narrow else ["wide"]
+
+
+def max_ts(client, table: str) -> int | None:
+    last = client.query(f"SELECT max(ts) FROM {DB}.{table}").result_rows[0][0]
+    if not last or last.year < 2000:
+        return None
+    return int(last.replace(tzinfo=timezone.utc).timestamp()) // 60 * 60
 
 
 # ------------------------------------------------------------------ commands
@@ -128,7 +178,7 @@ def cmd_ddl(args) -> None:
 def cmd_init(args) -> None:
     client = connect()
     if args.drop:
-        for t in ("telemetry", "pumps", "variables"):
+        for t in ("telemetry", "telemetry_narrow", "pumps", "variables"):
             client.command(f"DROP TABLE IF EXISTS {DB}.{t}")
         log("dropped existing tables")
     for ddl in all_ddl():
@@ -145,8 +195,9 @@ def cmd_init(args) -> None:
 
 
 def run(client, start: int, end: int | None, flush_rows: int, flush_every: int,
-        realtime: bool, speedup: float) -> None:
+        realtime: bool, speedup: float, targets: list[str]) -> None:
     n = fleet_size(client)
+    log(f"writing to: {', '.join(targets)}")
     fleet = build_fleet(n)
     counters = last_counters(client, n, start)
     log(f"fleet: {n:,} pumps; counters {'continued from ClickHouse' if counters else 'initialised'}")
@@ -170,25 +221,29 @@ def run(client, start: int, end: int | None, flush_rows: int, flush_every: int,
         if (realtime and ticks % flush_every == 0) or (not realtime and buf_rows >= flush_rows):
             log(f"{datetime.fromtimestamp(minute - 60, timezone.utc):%Y-%m-%d %H:%M} UTC "
                 f"(generated last tick in {gen_s:.2f}s)")
-            insert(client, buf)
+            insert(client, buf, targets)
             buf, buf_rows = [], 0
     if buf:
-        insert(client, buf)
+        insert(client, buf, targets)
 
 
 def cmd_backfill(args) -> None:
     client = connect()
     end = parse_time(args.end)
+    targets = resolve_targets(client, args.schema)
     if args.resume:
-        last = client.query(f"SELECT max(ts) FROM {DB}.telemetry").result_rows[0][0]
-        if not last or last.year < 2000:
+        last = max_ts(client, "telemetry" if "wide" in targets else "telemetry_narrow")
+        if last is None:
             sys.exit("--resume: no telemetry yet")
-        start = int(last.replace(tzinfo=timezone.utc).timestamp()) // 60 * 60 + 60
+        start = last + 60
     else:
         start = parse_time(args.start) if args.start else end - int(args.days * 86400)
     log(f"backfill {datetime.fromtimestamp(start, timezone.utc)} -> {datetime.fromtimestamp(end, timezone.utc)}")
     t0 = time.time()
-    run(client, start, end, args.batch_rows or default_batch_rows(), 1, realtime=False, speedup=1)
+    rows = args.batch_rows or default_batch_rows()
+    if "narrow" in targets and not args.batch_rows:
+        rows = max(rows // 10, 1000)  # each pump-minute becomes 1,800 narrow rows
+    run(client, start, end, rows, 1, realtime=False, speedup=1, targets=targets)
     log(f"done in {time.time() - t0:.0f}s")
 
 
@@ -197,17 +252,68 @@ def cmd_stream(args) -> None:
     if args.start:
         start = parse_time(args.start)
     else:
-        last = client.query(f"SELECT max(ts) FROM {DB}.telemetry").result_rows[0][0]
-        last_min = int(last.replace(tzinfo=timezone.utc).timestamp()) // 60 * 60 if last else 0
+        targets = resolve_targets(client, args.schema)
+        last_min = max_ts(client, "telemetry" if "wide" in targets else "telemetry_narrow") or 0
         now = parse_time("now")
         # resume right after existing data if it is recent, otherwise start now
         start = last_min + 60 if now - 6 * 3600 < last_min < now else now
     log(f"streaming from {datetime.fromtimestamp(start, timezone.utc)} "
         f"(flush every {args.flush_every} min, speedup {args.speedup}x) - Ctrl+C to stop")
     try:
-        run(client, start, None, 0, args.flush_every, realtime=True, speedup=args.speedup)
+        run(client, start, None, 0, args.flush_every, realtime=True, speedup=args.speedup,
+            targets=resolve_targets(client, args.schema))
     except KeyboardInterrupt:
         log("stopped")
+
+
+def cmd_derive_narrow(args) -> None:
+    """Fill telemetry_narrow from telemetry inside ClickHouse, one hour per INSERT ... SELECT.
+
+    Nothing crosses the network, so this is much faster than uploading 1,800x the rows.
+    Resumable: restarts at the last hour started and re-does it.
+    """
+    client = connect()
+    lo, hi = max_ts(client, "telemetry"), None
+    first = client.query(f"SELECT toUnixTimestamp(min(ts)) FROM {DB}.telemetry").result_rows[0][0]
+    if lo is None:
+        sys.exit("telemetry is empty - nothing to derive")
+    hi = lo + 60
+    lo = int(first) // 3600 * 3600
+    if args.start:
+        lo = parse_time(args.start) // 3600 * 3600
+    done = max_ts(client, "telemetry_narrow")
+    if done is not None and not args.start:
+        lo = max(lo, done // 3600 * 3600)  # redo the last (possibly partial) hour
+    if args.end:
+        hi = parse_time(args.end)
+    client.command(f"DELETE FROM {DB}.telemetry_narrow WHERE ts >= {{lo:DateTime}} AND ts < {{hi:DateTime}}",
+                   parameters={"lo": lo, "hi": hi})
+    sql = unpivot_select() + " WHERE ts >= {lo:DateTime} AND ts < {hi:DateTime}"
+    insert_settings = {
+        "max_block_size": 4096,            # 4k wide rows -> 7M narrow rows per block
+        "max_threads": 2,
+        "max_insert_threads": 1,
+        "min_insert_block_size_rows": 4_000_000,  # ~400 MB per block; fewer, bigger parts
+        "min_insert_block_size_bytes": 256 * 1024 * 1024,
+    }
+    log(f"derive-narrow {datetime.fromtimestamp(lo, timezone.utc)} -> {datetime.fromtimestamp(hi, timezone.utc)}")
+    t_all = time.time()
+    for h in range(lo, hi, 3600):
+        h_end = min(h + 3600, hi)
+        params = {"lo": h, "hi": h_end}
+
+        def one_hour():
+            try:
+                client.command(f"INSERT INTO {DB}.telemetry_narrow {sql}", parameters=params, settings=insert_settings)
+            except Exception:
+                # INSERT ... SELECT may have committed some blocks: clear the hour before retrying
+                client.command(f"DELETE FROM {DB}.telemetry_narrow WHERE ts >= {{lo:DateTime}} AND ts < {{hi:DateTime}}",
+                               parameters=params)
+                raise
+
+        dt = with_retry("derive", one_hour)
+        log(f"  {datetime.fromtimestamp(h, timezone.utc):%Y-%m-%d %H:00} UTC done in {dt:.1f}s")
+    log(f"done in {time.time() - t_all:.0f}s")
 
 
 def main() -> None:
@@ -226,6 +332,7 @@ def main() -> None:
     s.add_argument("--start", help="ISO time (UTC); overrides --days")
     s.add_argument("--end", default="now", help="ISO time (UTC) or 'now'")
     s.add_argument("--resume", action="store_true", help="start right after the newest row already loaded")
+    s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
     s.add_argument("--batch-rows", type=int, default=None,
                    help="rows per INSERT (default 100k local, 10k for remote/Cloud)")
     s.set_defaults(fn=cmd_backfill)
@@ -234,7 +341,13 @@ def main() -> None:
     s.add_argument("--flush-every", type=int, default=1, help="minutes of data per INSERT (1 = continuous)")
     s.add_argument("--speedup", type=float, default=1.0, help="simulated minutes per real minute")
     s.add_argument("--start", help="ISO time (UTC) of the first simulated minute")
+    s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
     s.set_defaults(fn=cmd_stream)
+
+    s = sub.add_parser("derive-narrow", help="fill telemetry_narrow from telemetry, server-side")
+    s.add_argument("--start", help="ISO time (UTC); default: resume / start of wide data")
+    s.add_argument("--end", help="ISO time (UTC); default: end of wide data")
+    s.set_defaults(fn=cmd_derive_narrow)
 
     args = p.parse_args()
     args.fn(args)

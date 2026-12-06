@@ -160,6 +160,11 @@ ORDER BY (var, pump_id, ts)
 **Use it when** the variable set is open-ended (thousands of optional, model-specific
 points), or as a secondary table for rarely used diagnostics.
 
+**Try it:** this repo also implements the narrow schema (`heatpump.telemetry_narrow`, same
+data) as a live alternative. Switch the dashboard header from *Wide* to *Narrow*, and every
+panel runs the same question against the narrow table. The *Schemas* tab compares storage and
+runs four reference queries on both. See [Narrow alternative](#narrow-alternative) below.
+
 ### 3. Map attributes ("OTel/log style") — `Map(LowCardinality(String), Float32)`
 
 ```sql
@@ -227,6 +232,63 @@ for the fleet overview tiles, a projection ordered by `ts` if fleet-wide "last N
 queries dominate, and `Decimal`/scaled-integer storage with `T64` for measurements with a fixed
 resolution.
 
+## Narrow alternative
+
+`telemetry_narrow` holds the same data as `telemetry`, one row per pump × minute × variable:
+
+```sql
+CREATE TABLE heatpump.telemetry_narrow (
+    var LowCardinality(String), pump_id UInt32, ts DateTime CODEC(Delta, ZSTD(1)),
+    value Float64 CODEC(Delta, ZSTD(1))
+) ENGINE = MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (var, pump_id, ts)
+```
+
+Filling it:
+
+```bash
+uv run hpgen derive-narrow           # history: unpivot telemetry -> telemetry_narrow inside ClickHouse
+uv run hpgen stream                  # live: writes to both tables once telemetry_narrow has data
+uv run hpgen backfill --schema both  # or narrow-only: --schema narrow
+```
+
+`derive-narrow` runs `INSERT INTO telemetry_narrow SELECT … FROM telemetry ARRAY JOIN …` one hour
+at a time, so nothing crosses the network. It is resumable (it re-does the last hour started)
+and retries on transient memory errors. On the shared 7 GB Cloud service it takes ~50 s per
+hour of data for 1,000 pumps. Uploading the narrow rows from the client would take far longer.
+
+**How the dashboard queries it.** In narrow mode every panel gets its rows from a pivot that
+rebuilds only the variables the panel needs as columns:
+
+```sql
+SELECT … FROM (
+  SELECT pump_id, ts,
+         anyIf(value, var = 'cop')            AS cop,
+         anyIf(value, var = 'compressor_on')  AS compressor_on,
+         anyIf(value, var = 'defrost_active') AS defrost_active
+  FROM heatpump.telemetry_narrow
+  WHERE var IN ['cop', 'compressor_on', 'defrost_active'] AND ts >= … AND ts < …
+  GROUP BY pump_id, ts
+) WHERE compressor_on = 1 AND defrost_active = 0 …
+```
+
+The outer query is identical to the wide one (see `dashboard/src/source.ts`). A panel that
+needs a single variable skips the GROUP BY: that is the narrow schema's best case.
+
+**Preliminary comparison** (1,000 pumps; only the first ~4.5 h of narrow data loaded so far;
+rerun live in the dashboard's *Schemas* tab):
+
+| | Wide | Narrow |
+|---|---|---|
+| Storage per pump-minute | 1.6 KB (3.9× compression) | 2.3 KB (raw 20× larger, 20.5× compression) |
+| State filter + measurement, all pumps | 57 ms, 350k rows | 59 ms, 2.9× rows, 5× memory |
+| One pump, 8 variables | 14 ms, 5k rows | 159 ms, 146× rows |
+| Fleet KPI by firmware (join) | 107 ms | 122 ms, 3.3× memory |
+| One variable, all pumps (no pivot) | 37 ms | 132 ms |
+
+Narrow pays most when variables of one pump are combined: `ORDER BY (var, pump_id, ts)`
+spreads one pump's 1,800 values over 1,800 key ranges, and every combination needs the
+pivot's GROUP BY.
+
 ## Dashboard
 
 - **Fleet overview:** live KPIs (last 10 minutes), fleet load vs. heat delivered,
@@ -237,8 +299,12 @@ resolution.
   top/bottom pumps.
 - **Pump detail:** operating-mode timeline, temperatures, power, COP and counter deltas for
   one pump.
+- **Schemas:** storage of the wide vs. narrow table, and four reference queries run against
+  both with time, rows/bytes read and peak memory.
+- **Schema switch (header):** *Wide* or *Narrow*. Every panel above then queries that
+  table. The choice is remembered per browser.
 
 All queries use ClickHouse typed query parameters (`{col:Identifier}`,
-`{ids:Array(UInt32)}`, …), so user input is never concatenated into SQL. They run as the
-read-only `dashboard` user. Every panel has a *show SQL* toggle with elapsed time, rows read
-and bytes read.
+`{ids:Array(UInt32)}`, …), so user input is never concatenated into SQL. They run read-only:
+as the local `dashboard` user, and always with `readonly=2` forced by the Vite proxy. Every panel has a *show SQL* toggle with elapsed time, rows read,
+bytes read and peak memory.

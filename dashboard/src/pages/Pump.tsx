@@ -4,6 +4,7 @@ import { TimeChart } from '../components/charts'
 import { RangePicker } from '../components/Controls'
 import { QueryInfo } from '../components/QueryInfo'
 import { label, rangeParams, type Meta, type RangeKey } from '../meta'
+import { source, type Schema } from '../source'
 import { useQuery } from '../useQuery'
 
 // op_mode identity colors: categorical slots in fixed order; standby is neutral.
@@ -11,11 +12,16 @@ const MODE_COLOR: Record<number, string> = {
   0: 'var(--neutral)', 1: 'var(--series-1)', 2: 'var(--series-2)', 3: 'var(--series-3)',
 }
 
-export function Pump({ meta, pumpId, onChangePump }: { meta: Meta; pumpId: number; onChangePump: (id: number) => void }) {
+const SERIES_VARS = ['t_outdoor', 't_flow', 't_return', 't_dhw', 'power_in', 'heat_out', 'cop', 'compressor_on', 'op_mode', 'defrost_active', 'error_code']
+const COUNTER_VARS = ['energy_in_wh', 'heat_out_wh', 'compressor_starts', 'compressor_run_min', 'defrost_count']
+const PUMP_TIME = 'pump_id = {pump:UInt32} AND ts >= {from:DateTime} AND ts < {to:DateTime}'
+
+export function Pump({ meta, schema, pumpId, onChangePump }: { meta: Meta; schema: Schema; pumpId: number; onChangePump: (id: number) => void }) {
   const [range, setRange] = useState<RangeKey>('24h')
   const [text, setText] = useState(String(pumpId))
   useEffect(() => setText(String(pumpId)), [pumpId])
   const p = { ...rangeParams(meta, range), pump: pumpId }
+  const pSeries = { ...p }, pCounters = { ...p }
 
   const info = useQuery<{ serial: string; model: string; rated_kw: number; firmware: string; country: string; install_date: string }>(
     `SELECT serial, model, rated_kw, firmware, country, install_date FROM heatpump.pumps FINAL WHERE pump_id = {pump:UInt32}`, p)
@@ -27,9 +33,9 @@ export function Pump({ meta, pumpId, onChangePump }: { meta: Meta; pumpId: numbe
        avgIf(cop, compressor_on = 1) AS cop,
        topK(1)(op_mode)[1] AS op_mode,
        max(defrost_active) AS defrost, max(error_code) AS error_code
-FROM heatpump.telemetry
-WHERE pump_id = {pump:UInt32} AND ts >= {from:DateTime} AND ts < {to:DateTime}
-GROUP BY t ORDER BY t`, p)
+FROM ${source(schema, SERIES_VARS, PUMP_TIME, pSeries)}
+WHERE ${PUMP_TIME}
+GROUP BY t ORDER BY t`, pSeries)
 
   const counters = useQuery<{ energy_kwh: number; heat_kwh: number; starts: number; run_h: number; defrosts: number }>(
     `SELECT (max(energy_in_wh) - min(energy_in_wh)) / 1000 AS energy_kwh,
@@ -37,8 +43,8 @@ GROUP BY t ORDER BY t`, p)
        max(compressor_starts) - min(compressor_starts) AS starts,
        (max(compressor_run_min) - min(compressor_run_min)) / 60 AS run_h,
        max(defrost_count) - min(defrost_count) AS defrosts
-FROM heatpump.telemetry
-WHERE pump_id = {pump:UInt32} AND ts >= {from:DateTime} AND ts < {to:DateTime}`, p)
+FROM ${source(schema, COUNTER_VARS, PUMP_TIME, pCounters)}
+WHERE ${PUMP_TIME}`, pCounters)
 
   const i = info.data[0]
   const c = counters.data[0]

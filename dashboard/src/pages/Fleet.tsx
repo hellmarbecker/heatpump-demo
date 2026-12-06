@@ -5,22 +5,26 @@ import { RangePicker } from '../components/Controls'
 import { QueryInfo } from '../components/QueryInfo'
 import { label, rangeParams, type Meta, type RangeKey } from '../meta'
 import { PUMP_ATTRS } from '../sql'
+import { source, type Schema } from '../source'
 import { useQuery } from '../useQuery'
 
 const COMPARE = {
-  cop: { label: 'Heating COP', digits: 2, sql: 'avgIf(cop, op_mode = 1 AND defrost_active = 0)' },
-  defrost: { label: 'Defrost share of run time (%)', digits: 2, sql: '100 * sumIf(defrost_active, compressor_on = 1) / countIf(compressor_on = 1)' },
-  alarm: { label: 'Time in alarm (%)', digits: 3, sql: '100 * avg(alarm_active)' },
-  p_low: { label: 'Low-side pressure while running (bar)', digits: 2, sql: 'avgIf(p_low, compressor_on = 1)' },
+  cop: { label: 'Heating COP', digits: 2, sql: 'avgIf(cop, op_mode = 1 AND defrost_active = 0)', vars: ['cop', 'op_mode', 'defrost_active'] },
+  defrost: { label: 'Defrost share of run time (%)', digits: 2, sql: '100 * sumIf(defrost_active, compressor_on = 1) / countIf(compressor_on = 1)', vars: ['defrost_active', 'compressor_on'] },
+  alarm: { label: 'Time in alarm (%)', digits: 3, sql: '100 * avg(alarm_active)', vars: ['alarm_active'] },
+  p_low: { label: 'Low-side pressure while running (bar)', digits: 2, sql: 'avgIf(p_low, compressor_on = 1)', vars: ['p_low', 'compressor_on'] },
 } as const
 type CompareKey = keyof typeof COMPARE
 
-export function Fleet({ meta, onOpenPump }: { meta: Meta; onOpenPump: (id: number) => void }) {
+export function Fleet({ meta, schema, onOpenPump }: { meta: Meta; schema: Schema; onOpenPump: (id: number) => void }) {
   const [range, setRange] = useState<RangeKey>('24h')
   const [dim, setDim] = useState<(typeof PUMP_ATTRS)[number]>('firmware')
   const [metric, setMetric] = useState<CompareKey>('defrost')
   const rp = rangeParams(meta, range)
   const now = { from: meta.maxTs - 600, to: meta.maxTs + 1 }
+  const TIME = 'ts >= {from:DateTime} AND ts < {to:DateTime}'
+  // each query gets its own params object: source() adds the narrow variable list to it
+  const pTiles = { ...now }, pLoad = { ...rp }, pCompare = { ...rp }, pAlarms = { ...now }
 
   const tiles = useQuery<{ pumps: number; running: number; cop: number; power_kw: number; alarms: number }>(
     `SELECT uniq(pump_id) AS pumps,
@@ -28,39 +32,40 @@ export function Fleet({ meta, onOpenPump }: { meta: Meta; onOpenPump: (id: numbe
        avgIf(cop, op_mode = 1 AND defrost_active = 0) AS cop,
        sum(power_in) / 10 AS power_kw,
        uniqIf(pump_id, alarm_active = 1) AS alarms
-FROM heatpump.telemetry
-WHERE ts >= {from:DateTime} AND ts < {to:DateTime}`, now)
+FROM ${source(schema, ['compressor_on', 'cop', 'op_mode', 'defrost_active', 'power_in', 'alarm_active'], TIME, pTiles)}
+WHERE ts >= {from:DateTime} AND ts < {to:DateTime}`, pTiles)
 
   const load = useQuery<Record<string, number>>(
     `SELECT toUnixTimestamp(toStartOfInterval(ts, toIntervalSecond({bucket:UInt32}))) AS t,
        avg(power_in) * uniq(pump_id) AS power,
        avg(heat_out) * uniq(pump_id) AS heat
-FROM heatpump.telemetry
+FROM ${source(schema, ['power_in', 'heat_out'], TIME, pLoad)}
 WHERE ts >= {from:DateTime} AND ts < {to:DateTime}
-GROUP BY t ORDER BY t`, rp)
+GROUP BY t ORDER BY t`, pLoad)
 
   const compare = useQuery<{ v: string; value: number; samples: number }>(
     `SELECT p.${dim} AS v, ${COMPARE[metric].sql} AS value, count() AS samples
-FROM heatpump.telemetry AS t
+FROM ${source(schema, [...COMPARE[metric].vars], TIME, pCompare)} AS t
 INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
 WHERE t.ts >= {from:DateTime} AND t.ts < {to:DateTime}
-GROUP BY v ORDER BY v`, rp)
+GROUP BY v ORDER BY v`, pCompare)
 
   const alarms = useQuery<{ pump_id: number; error_code: number; since: number; model: string; country: string; firmware: string }>(
     `SELECT a.pump_id AS pump_id, a.error_code AS error_code, s.since AS since,
        p.model AS model, p.country AS country, p.firmware AS firmware
 FROM (
   SELECT pump_id, argMax(error_code, ts) AS error_code, max(ts) AS last
-  FROM heatpump.telemetry
+  FROM ${source(schema, ['error_code'], TIME, pAlarms)}
   WHERE ts >= {from:DateTime} AND ts < {to:DateTime}
   GROUP BY pump_id HAVING error_code != 0
 ) AS a
 LEFT JOIN (
-  SELECT pump_id, toUnixTimestamp(min(ts)) AS since FROM heatpump.telemetry
+  SELECT pump_id, toUnixTimestamp(min(ts)) AS since
+  FROM ${source(schema, ['error_code'], 'ts >= {from:DateTime} - INTERVAL 1 DAY', pAlarms)}
   WHERE ts >= {from:DateTime} - INTERVAL 1 DAY AND error_code != 0 GROUP BY pump_id
 ) AS s USING pump_id
 LEFT JOIN heatpump.pumps AS p USING pump_id
-ORDER BY a.error_code, a.pump_id LIMIT 50`, now)
+ORDER BY a.error_code, a.pump_id LIMIT 50`, pAlarms)
 
   const t = tiles.data[0]
   const errVar = meta.byName.get('error_code')

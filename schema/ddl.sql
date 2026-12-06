@@ -1844,3 +1844,16 @@ TTL ts + INTERVAL 180 DAY
 -- Merge column by column: a horizontal merge of 1,800 columns buffers all of them at once.
 SETTINGS vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1
 COMMENT 'One row per heat pump per minute; one column per data point (wide schema)';
+
+CREATE TABLE IF NOT EXISTS heatpump.telemetry_narrow
+(
+    var LowCardinality(String) COMMENT 'Variable name, see variables.name',
+    pump_id UInt32,
+    ts DateTime CODEC(Delta, ZSTD(1)),
+    value Float64 CODEC(Delta, ZSTD(1)) COMMENT 'States, counters and measurements all as Float64'
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (var, pump_id, ts)
+TTL ts + INTERVAL 180 DAY
+COMMENT 'One row per heat pump per minute per data point (narrow / EAV schema)';

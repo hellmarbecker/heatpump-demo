@@ -6,13 +6,14 @@ import { PumpPicker, RangePicker, VariablePicker } from '../components/Controls'
 import { QueryInfo } from '../components/QueryInfo'
 import { label, rangeParams, unitSuffix, type Meta, type RangeKey } from '../meta'
 import { AGGS, ALL_PUMPS, PUMP_ATTRS, pumpClause, stateClauses, type AggKey, type PumpSelection, type StateCondition } from '../sql'
+import { source, type Schema } from '../source'
 import { useQuery } from '../useQuery'
 
 /**
  * The core use case: filter rows by one or more STATE columns, then aggregate
  * one or more MEASUREMENT columns over one pump or a set of pumps.
  */
-export function Explorer({ meta, onOpenPump }: { meta: Meta; onOpenPump: (id: number) => void }) {
+export function Explorer({ meta, schema, onOpenPump }: { meta: Meta; schema: Schema; onOpenPump: (id: number) => void }) {
   const [range, setRange] = useState<RangeKey>('24h')
   const [pumps, setPumps] = useState<PumpSelection>(ALL_PUMPS)
   const [conds, setConds] = useState<StateCondition[]>([
@@ -24,16 +25,18 @@ export function Explorer({ meta, onOpenPump }: { meta: Meta; onOpenPump: (id: nu
   const [groupBy, setGroupBy] = useState<string>('op_mode')
   const [dir, setDir] = useState<'ASC' | 'DESC'>('ASC')
 
-  const { base, where } = useMemo(() => {
+  const isAttr = (PUMP_ATTRS as readonly string[]).includes(groupBy)
+  const { base, where, src } = useMemo(() => {
     const base: Params = { ...rangeParams(meta, range) }
-    const where = [
-      'ts >= {from:DateTime} AND ts < {to:DateTime}',
-      ...stateClauses(conds, base),
-      pumpClause(pumps, base),
-    ].filter((c) => c !== '1')
+    const prefilter = ['ts >= {from:DateTime} AND ts < {to:DateTime}', pumpClause(pumps, base)]
+      .filter((c) => c !== '1').join(' AND ')
+    const where = [prefilter, ...stateClauses(conds, base)]
     measures.forEach((m, i) => { base[`m${i}`] = m })
-    return { base, where: where.join('\n  AND ') }
-  }, [meta, range, pumps, conds, measures])
+    const vars = [...measures, ...conds.filter((c) => c.column && c.values.length).map((c) => c.column),
+      ...(isAttr ? [] : [groupBy])]
+    const src = source(schema, vars, prefilter, base)
+    return { base, where: where.join('\n  AND '), src }
+  }, [meta, range, pumps, conds, measures, schema, groupBy, isAttr])
 
   const aggSql = AGGS[agg].sql
   const mCols = measures.map((_, i) => `${aggSql}({m${i}:Identifier}) AS m${i}`).join(',\n       ')
@@ -41,21 +44,20 @@ export function Explorer({ meta, onOpenPump }: { meta: Meta; onOpenPump: (id: nu
   const series = useQuery<Record<string, number>>(
     `SELECT toUnixTimestamp(toStartOfInterval(ts, toIntervalSecond({bucket:UInt32}))) AS t,
        ${mCols}
-FROM heatpump.telemetry
+FROM ${src}
 WHERE ${where}
 GROUP BY t ORDER BY t`, base)
 
-  const isAttr = (PUMP_ATTRS as readonly string[]).includes(groupBy)
   const groupParams = { ...base, g: groupBy }
   const breakdown = useQuery<{ v: string | number; value: number; samples: number }>(
     isAttr
       ? `SELECT p.${groupBy} AS v, ${aggSql}({m0:Identifier}) AS value, count() AS samples
-FROM heatpump.telemetry AS t
+FROM ${src} AS t
 INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
 WHERE ${where.replace(/\bpump_id IN/g, 't.pump_id IN').replace(/\bts\b/g, 't.ts')}
 GROUP BY v ORDER BY v`
       : `SELECT {g:Identifier} AS v, ${aggSql}({m0:Identifier}) AS value, count() AS samples
-FROM heatpump.telemetry
+FROM ${src}
 WHERE ${where}
 GROUP BY v ORDER BY v`, groupParams)
 
@@ -64,7 +66,7 @@ GROUP BY v ORDER BY v`, groupParams)
        p.model AS model, p.firmware AS firmware, p.country AS country
 FROM (
   SELECT pump_id, ${aggSql}({m0:Identifier}) AS value, count() AS samples
-  FROM heatpump.telemetry
+  FROM ${src}
   WHERE ${where}
   GROUP BY pump_id
   ORDER BY value ${dir} LIMIT 15
