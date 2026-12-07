@@ -273,8 +273,10 @@ resolution.
 ```sql
 CREATE TABLE heatpump.telemetry_narrow (
     var LowCardinality(String), pump_id UInt32, ts DateTime CODEC(Delta, ZSTD(1)),
-    value Float64 CODEC(Delta, ZSTD(1))
+    value Float64 CODEC(Delta, ZSTD(1)),
+    PROJECTION by_pump (SELECT * ORDER BY pump_id, ts)  -- for one-pump queries, see below
 ) ENGINE = MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (var, pump_id, ts)
+SETTINGS lightweight_mutation_projection_mode = 'rebuild'  -- derive-narrow's DELETE + re-do
 ```
 
 Filling it:
@@ -344,7 +346,7 @@ per pump-minute):
   31× to ~10×, but it still grows with pumps × minutes in the window.
 - **One pump stays worst for narrow in bytes:** `ORDER BY (var, pump_id, ts)` spreads one pump's
   values over one key range per variable, so it reads ~90× the rows. At this data size it is
-  still fast.
+  still fast. (Measured before the `by_pump` projection; see below for the effect.)
 
 Loading: the wide backfill took 6.5 min for 2 days (30k rows per insert, ~3.3 s each), and
 `derive-narrow` 15 min with no retries. Live, each minute of 1,000 pumps costs ~0.3 MB upload for
@@ -417,8 +419,28 @@ summary instead of the query log.
   column 1.76 instead of 0.24.
 
 At 100k pumps the fleet queries would read ~100× more, roughly 400 GB per 24 h query, so this key
-is out for the core use case. If one-pump queries matter, a projection ordered by `(pump_id, ts)`
-on the `var`-first table would give that speed without the rest of the cost.
+is out for the core use case.
+
+**The `by_pump` projection** gets the one-pump speed without that cost. `telemetry_narrow` now
+carries `PROJECTION by_pump (SELECT * ORDER BY pump_id, ts)`. Materializing it on the existing 609 M
+rows took 76 s. Rerunning the six scenarios (24 h window ending Dec 7 07:36 UTC, three warm runs,
+stats from the server's per-query summary):
+
+- **The optimizer uses it only for the one-pump query** (`system.query_log.projections`). Every
+  fleet-wide query still reads the `var`-first base table.
+- **One pump, 8 variables: 28–29 ms** reading 344 k rows (6.5 MB), against 75–77 ms for wide. Without
+  the projection it read ~2× the rows and took 29–92 ms.
+- **The other five scenarios are unchanged** relative to wide: core 155–163 ms (wide 89–94),
+  join KPI 119–125 ms (110–113), sparse + filter 91–98 ms (76), one sparse variable 30–31 ms (70–78),
+  one core variable 41 ms (71–75). Absolute times are ~1.4× higher than the runs above on both
+  schemas, so the service was slower that morning; compare within the run.
+- **Cost:** the projection takes 1.84 GB next to the base table's 1.23 GB, so the narrow table
+  is 2.5× larger (3.07 GB on disk). That's the same poor compression as the `(pump_id, ts)` table,
+  for the same reason. Average narrow insert time went from 147 ms to 193 ms. Lightweight deletes
+  now rebuild the projection for the affected parts.
+
+With the projection, narrow on disk is 2.3× the wide table (3.07 vs 1.35 GB for the same
+pump-minutes), which undoes the storage advantage sparsity gave it.
 
 ## Dashboard
 

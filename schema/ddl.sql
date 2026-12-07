@@ -1850,10 +1850,14 @@ CREATE TABLE IF NOT EXISTS heatpump.telemetry_narrow
     var LowCardinality(String) COMMENT 'Variable name, see variables.name',
     pump_id UInt32,
     ts DateTime CODEC(Delta, ZSTD(1)),
-    value Float64 CODEC(Delta, ZSTD(1)) COMMENT 'States, counters and measurements all as Float64'
+    value Float64 CODEC(Delta, ZSTD(1)) COMMENT 'States, counters and measurements all as Float64',
+    -- var first serves fleet-wide queries; this copy ordered by pump serves one-pump queries.
+    PROJECTION by_pump (SELECT * ORDER BY pump_id, ts)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (var, pump_id, ts)
 TTL ts + INTERVAL 180 DAY
+-- derive-narrow re-does a partial hour with a lightweight DELETE; rebuild the projection then.
+SETTINGS lightweight_mutation_projection_mode = 'rebuild'
 COMMENT 'One row per reported data point per heat pump per minute (narrow / EAV schema)';
