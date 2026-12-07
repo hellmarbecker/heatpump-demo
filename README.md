@@ -535,8 +535,9 @@ What differs from the React app:
   `defrost_active` and `alarm_active`. It reads the measurement from the narrow table and
   applies the state and pump filters from the wide table. The top and bottom 15 pumps are
   two separate tables, not a toggle.
-- **Explorer defaults:** `compressor_on = on` and `defrost_active = off` were saved in the
-  ClickStack UI (*Save Query & Filters as Default*). They are not in the JSON.
+- **Saved defaults:** each dashboard opens on the last 24 hours, and the Explorer also opens
+  with `compressor_on = on` and `defrost_active = off`. These were saved in the ClickStack UI
+  (*Save Query & Filters as Default*) and are not in the JSON.
 - **Pump detail:** the operating-mode strip is a stacked bar of minutes per mode per bucket.
 - **Schemas:** there is no wide/narrow header switch. Each reference query is shown twice,
   once per schema. ClickStack does not show query statistics, so a tile reads each tile's
