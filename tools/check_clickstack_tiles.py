@@ -4,7 +4,8 @@
 
 ClickStack macros are expanded the way ClickStack does (last hour, 60 s buckets). Each tile runs
 twice: with no dashboard variable selected ($var renders as NULL, $__filter as 1=1) and with the
-sample values in VALS. Exit code 1 if any tile fails.
+sample values in VALS. SQL_QUERY filters (dropdowns filled by a query) are run too. Exit code 1
+if anything fails.
 """
 
 from __future__ import annotations
@@ -36,7 +37,17 @@ def main() -> None:
     c = client()
     bad = 0
     for f in sorted((REPO / "clickstack" / "dashboards").glob("*.json")):
-        for t in json.loads(f.read_text())["tiles"]:
+        d = json.loads(f.read_text())
+        for flt in d["filters"]:
+            if flt["type"] == "SQL_QUERY":  # dropdown values query
+                t0 = time.time()
+                try:
+                    n = len(c.query(flt["sqlTemplate"]).result_rows)
+                    print(f"OK  {f.stem:12} list {flt['name'][:45]:45} {n:5} rows {time.time() - t0:5.2f}s")
+                except Exception as e:  # noqa: BLE001
+                    bad += 1
+                    print(f"ERR {f.stem:12} list {flt['name']}: {str(e)[:300]}")
+        for t in d["tiles"]:
             for wv in (False, True):
                 t0 = time.time()
                 try:

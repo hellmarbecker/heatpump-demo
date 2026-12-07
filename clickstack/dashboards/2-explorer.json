@@ -3,7 +3,7 @@
   "name": "Heat pumps · State × measurement explorer",
   "tiles": [
     {
-      "id": "a790341a04624a219336cb",
+      "id": "49e88bd7c2b44d5e8c0521",
       "x": 0,
       "y": 0,
       "w": 24,
@@ -21,7 +21,7 @@
       }
     },
     {
-      "id": "61c8af39c74140da88603f",
+      "id": "478004e66b79428caa7dbc",
       "x": 0,
       "y": 11,
       "w": 8,
@@ -39,7 +39,7 @@
       }
     },
     {
-      "id": "cbaf5c2271b44528ba92e9",
+      "id": "7d81cbe870d343e6857bf6",
       "x": 8,
       "y": 11,
       "w": 8,
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": "e32523e5556b4e0f87b0e2",
+      "id": "8249a54f78834198ab4408",
       "x": 16,
       "y": 11,
       "w": 8,
@@ -107,40 +107,18 @@
   ],
   "filters": [
     {
-      "id": "931798d9-ff12-46a1-8983-acb83da45160",
+      "id": "fbee9d38-4052-440f-9a7b-52097b0054cc",
       "name": "Measurement",
       "variableName": "measure",
-      "type": "STATIC_LIST",
-      "options": [
-        "cop",
-        "t_outdoor",
-        "t_flow",
-        "t_return",
-        "t_flow_setpoint",
-        "t_dhw",
-        "t_room",
-        "t_suction",
-        "t_discharge",
-        "t_evaporator",
-        "p_high",
-        "p_low",
-        "compressor_freq",
-        "fan_speed",
-        "flow_rate",
-        "eev_position",
-        "inverter_temp",
-        "supply_voltage",
-        "current",
-        "power_in",
-        "heat_out",
-        "m_sensor_0008"
-      ],
+      "type": "SQL_QUERY",
+      "connection": "heatpump-demo",
+      "sqlTemplate": "SELECT name FROM heatpump.variables FINAL WHERE kind = 'measurement' ORDER BY name",
       "isBroadcastEnabled": false,
       "isVariableEnabled": true,
       "maxSelections": 1
     },
     {
-      "id": "210c8358-4387-4b54-a05d-65f39d388f28",
+      "id": "638e5ee6-2e18-4462-a854-64319d6cb446",
       "name": "Aggregation",
       "variableName": "agg",
       "type": "STATIC_LIST",
@@ -156,7 +134,7 @@
       "maxSelections": 1
     },
     {
-      "id": "f03c566a-f3b2-4f11-90a7-b56d7b0aa891",
+      "id": "676e5480-766d-46af-bdad-b5f839df9c63",
       "name": "Group by",
       "variableName": "group_by",
       "type": "STATIC_LIST",
@@ -175,7 +153,7 @@
       "maxSelections": 1
     },
     {
-      "id": "9288bbad-a9cd-4d93-b776-74c697192eff",
+      "id": "1c945a75-2cf8-4d13-8ff9-c3b82b2e5aff",
       "name": "op_mode",
       "variableName": "op_mode",
       "type": "STATIC_LIST",
@@ -189,7 +167,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "50105512-eb42-4ec3-872b-60c87c17cc9c",
+      "id": "903987a7-cf01-420f-887a-7563473e1e3f",
       "name": "compressor_on",
       "variableName": "compressor_on",
       "type": "STATIC_LIST",
@@ -201,7 +179,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "3f8ccdbb-4d3a-4b64-b244-b854558af4d3",
+      "id": "c500832b-9019-4be8-bd94-8b5dfb1f2786",
       "name": "defrost_active",
       "variableName": "defrost_active",
       "type": "STATIC_LIST",
@@ -213,7 +191,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "b3bbc79b-6cb3-4379-aef7-1e17920cb437",
+      "id": "98db2ff1-0f3a-45e4-b655-2f16521e0faf",
       "name": "alarm_active",
       "variableName": "alarm_active",
       "type": "STATIC_LIST",
@@ -225,7 +203,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "eb380823-f327-4bc2-a7b7-e3f964b999ef",
+      "id": "30d7c030-3459-41ac-8db2-420d51b2b217",
       "name": "Model",
       "variableName": "model",
       "type": "STATIC_LIST",
@@ -241,7 +219,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "b066bc46-1842-48e4-ba0c-b29403c8aede",
+      "id": "1d212a97-6308-4949-8c4e-526a3033eeee",
       "name": "Firmware",
       "variableName": "firmware",
       "type": "STATIC_LIST",
@@ -254,7 +232,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "fd73c270-5108-497a-b0a9-51ed4e8184a3",
+      "id": "34b90838-1c75-466b-88bd-50adcdff5246",
       "name": "Country",
       "variableName": "country",
       "type": "STATIC_LIST",
@@ -274,7 +252,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "8380f565-82d0-46c4-9df7-9fe9e9ae2335",
+      "id": "5bcb9e30-c642-439c-a314-91fa6d27313d",
       "name": "Pumps",
       "variableName": "pump",
       "type": "QUERY_EXPRESSION",

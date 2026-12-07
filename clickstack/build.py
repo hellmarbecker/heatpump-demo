@@ -57,6 +57,15 @@ def static(name: str, var: str, options: list[str], single: bool = True) -> dict
     return f
 
 
+def sql_query(name: str, var: str, sql: str, single: bool = True) -> dict:
+    """Dropdown filled by a query on the connection (no source, no time filter)."""
+    f = {"id": str(uuid.uuid4()), "name": name, "variableName": var, "type": "SQL_QUERY", "connection": CONNECTION,
+         "sqlTemplate": sql, "isBroadcastEnabled": False, "isVariableEnabled": True}
+    if single:
+        f["maxSelections"] = 1
+    return f
+
+
 def expression(name: str, var: str, expr: str, single: bool = True) -> dict:
     f = {"id": str(uuid.uuid4()), "name": name, "variableName": var, "type": "QUERY_EXPRESSION",
          "expression": expr, "source": SOURCE, "isBroadcastEnabled": False, "isVariableEnabled": True}
@@ -141,10 +150,8 @@ LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes c
 
 # ---------------------------------------------------------------- Explorer (Explorer.tsx)
 
-MEASUREMENTS = ["cop", "t_outdoor", "t_flow", "t_return", "t_flow_setpoint", "t_dhw", "t_room", "t_suction",
-                "t_discharge", "t_evaporator", "p_high", "p_low", "compressor_freq", "fan_speed", "flow_rate",
-                "eev_position", "inverter_temp", "supply_voltage", "current", "power_in", "heat_out",
-                "m_sensor_0008"]
+# Measurement dropdown: every measurement in the catalog (heatpump.variables), searchable, as in the React app.
+MEASUREMENTS_SQL = "SELECT name FROM heatpump.variables FINAL WHERE kind = 'measurement' ORDER BY name"
 AGGS = {"Average": "avg(n.value)", "Minimum": "min(n.value)", "Maximum": "max(n.value)",
         "95th percentile": "quantile(0.95)(n.value)", "Sum": "sum(n.value)"}
 GROUPS = {"op_mode": "w.op_mode_label", "model": "p.model", "firmware": "p.firmware", "country": "p.country",
@@ -214,7 +221,7 @@ GROUP BY grp ORDER BY grp""", 0, 11, 8, 12, "Grouped by the Group by filter: a p
         tile("Highest 15 pumps", "table", top("DESC"), 16, 11, 8, 12, "Click a row to open the pump.", on_click=OPEN_PUMP),
     ]
     filters = [
-        static("Measurement", "measure", MEASUREMENTS),
+        sql_query("Measurement", "measure", MEASUREMENTS_SQL),
         static("Aggregation", "agg", list(AGGS)),
         static("Group by", "group_by", list(GROUPS)),
         static("op_mode", "op_mode", ["standby", "heating", "dhw", "cooling"], single=False),

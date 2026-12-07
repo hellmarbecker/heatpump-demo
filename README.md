@@ -532,9 +532,11 @@ service. All tiles are raw SQL tiles. `python3 clickstack/build.py` writes
 
 What differs from the React app:
 
-- **Dropdowns:** they are dashboard variables. The metric, pump attribute, measurement,
-  aggregation and group-by each have a fixed list. The measurement list has the 21 core
-  measurements plus `m_sensor_0008`, not a search over all 1,500.
+- **Dropdowns:** they are dashboard variables. The metric, pump attribute, aggregation and
+  group-by each have a fixed list. The Explorer's measurement list comes from a query on
+  `heatpump.variables`, the same catalog the React app uses. It holds all 1,495 measurements
+  and you can type to search it. In this dataset only 894 of them ever report a value
+  (sparse fill), so picking one of the others gives empty tiles.
 - **Explorer:** the state filters are fixed to `op_mode`, `compressor_on`,
   `defrost_active` and `alarm_active`. It reads the measurement from the narrow table and
   applies the state and pump filters from the wide table. The top and bottom 15 pumps are

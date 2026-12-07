@@ -114,7 +114,8 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 - File format (version 0.1.0): `tiles[]` with `x, y, w, h` on a 24-column grid and `config`
   (`configType: "sql"`, `displayType`: number | line | stacked_bar | bar | table, `sqlTemplate`,
   `connection`, `source`, `name`, `description`); `filters[]` with `type` STATIC_LIST
-  (`options`) or QUERY_EXPRESSION (`expression`, `source`), `variableName`, `maxSelections: 1`
+  (`options`), QUERY_EXPRESSION (`expression`, `source`; values = distinct expr over the source in
+  the time range) or SQL_QUERY (`connection`, `sqlTemplate`; any query, first column), `variableName`, `maxSelections: 1`
   for single select, `isVariableEnabled`, `isBroadcastEnabled`. Table row clicks: `config.onClick`
   = `{type: "dashboard", target: {mode: "template", template: "<dashboard name>"}, filters:
   [{kind: "variableTemplate", variableName, template: "{{Column}}"}]}` (`OPEN_PUMP` in build.py).
@@ -136,6 +137,4 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 
 ## Ideas not done yet
 
-- ClickStack: the explorer's measurement list is fixed (22 variables) instead of searchable
-  over all 1,500.
 - The Map-attributes schema option is described in the README but not benchmarked.
