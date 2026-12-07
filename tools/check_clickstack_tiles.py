@@ -17,7 +17,7 @@ import time
 from _ch import REPO, client
 
 VALS = {"metric": "'Heating COP'", "dim": "'model'", "measure": "'t_flow'", "agg": "'95th percentile'",
-        "group_by": "'compressor_on'", "op_mode": "'heating', 'dhw'", "compressor_on": "'on'", "pump": "'7'"}
+        "group_by": "'compressor_on'", "op_mode": "'heating', 'dhw'", "compressor_on": "'on'", "pump": "'0007'"}
 
 
 def expand(sql: str, with_vals: bool) -> str:

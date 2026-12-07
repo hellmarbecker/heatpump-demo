@@ -3,7 +3,7 @@
   "name": "Heat pumps · Pump detail",
   "tiles": [
     {
-      "id": "10b9a124b85b4a9ba32ce2",
+      "id": "72eff30b4e2e4d3aae2bc0",
       "x": 0,
       "y": 0,
       "w": 8,
@@ -21,7 +21,7 @@
       }
     },
     {
-      "id": "c51db232182d4c249bd39e",
+      "id": "4ba24ea6165a42a9839fd3",
       "x": 8,
       "y": 0,
       "w": 4,
@@ -38,7 +38,7 @@
       }
     },
     {
-      "id": "dcf017de93044b108d69c9",
+      "id": "b58e0d1013ce41749555d1",
       "x": 12,
       "y": 0,
       "w": 4,
@@ -55,7 +55,7 @@
       }
     },
     {
-      "id": "c5a7b189b73a4ad19ceed6",
+      "id": "7ce40ced664f4a4d8ed69e",
       "x": 16,
       "y": 0,
       "w": 4,
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": "92dfbc9b1e7c4f0ebe0fb2",
+      "id": "cd5877f5e5064a549eb9b8",
       "x": 20,
       "y": 0,
       "w": 4,
@@ -89,7 +89,7 @@
       }
     },
     {
-      "id": "179231b0f87d475aa6256e",
+      "id": "02f087150daf425990e2b5",
       "x": 0,
       "y": 5,
       "w": 24,
@@ -106,7 +106,7 @@
       }
     },
     {
-      "id": "86af4728f278412fbf6695",
+      "id": "630788aca0d94b409fbef4",
       "x": 0,
       "y": 12,
       "w": 12,
@@ -123,7 +123,7 @@
       }
     },
     {
-      "id": "1c71e112042f453a8bd0bc",
+      "id": "aa714ebf7d0b4f8bb81df4",
       "x": 12,
       "y": 12,
       "w": 12,
@@ -140,7 +140,7 @@
       }
     },
     {
-      "id": "7fc7e68723214767aafee6",
+      "id": "11d8a238a038483bbfea86",
       "x": 0,
       "y": 22,
       "w": 12,
@@ -159,11 +159,11 @@
   ],
   "filters": [
     {
-      "id": "68ac4990-6cc7-49eb-b7e1-7b049dbfc669",
+      "id": "c233f480-8c7b-4fc4-9d67-148de7fe2f95",
       "name": "Pump",
       "variableName": "pump",
       "type": "QUERY_EXPRESSION",
-      "expression": "toString(pump_id)",
+      "expression": "leftPad(toString(pump_id), 4, '0')",
       "source": "Heat pump telemetry (wide)",
       "isBroadcastEnabled": false,
       "isVariableEnabled": true,

@@ -121,6 +121,11 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   quoted string, or `NULL` when nothing is selected; the dashboards use `coalesce($var, 'default')`.
   Keep `$__filter` arguments free of commas (use a column alias). A filter marked *Required*
   blocks its tiles until something is selected, so the dashboards avoid it.
+- QUERY_EXPRESSION dropdowns are filled with `groupUniqArray` and sorted as strings, so numeric
+  ids are zero-padded (`leftPad(toString(pump_id), 4, '0')`); the explorer's `pump_s` must match.
+- Small edits (a filter, one tile's SQL) can be made in place in the UI instead of re-importing.
+  In *Filters and Variables* the delete icon sits next to edit and deletes without confirmation:
+  click by screenshot coordinates, not by a `find` ref.
 - Browser automation: the 1Password extension's inline menu on ClickStack text fields makes the
   Claude in Chrome tools fail with "Cannot access a chrome-extension:// URL of different
   extension"; navigating the tab again recovers. Set plain inputs with `form_input`; typing into

@@ -149,7 +149,7 @@ COUNTRIES = ["AT", "CH", "DE", "DK", "FR", "IT", "NL", "NO", "PL", "SE"]
 EXPLORER_FROM = f"""
 FROM heatpump.telemetry_narrow AS n
 INNER JOIN (
-  SELECT pump_id, ts, toString(pump_id) AS pump_s,
+  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,
          {OP_MODE_LABEL} AS op_mode_label,
          if(compressor_on = 1, 'on', 'off') AS compressor_label,
          if(defrost_active = 1, 'on', 'off') AS defrost_label,
@@ -214,7 +214,7 @@ GROUP BY grp ORDER BY grp""", 0, 11, 8, 12, "Grouped by the Group by filter: a p
         static("Model", "model", MODELS, single=False),
         static("Firmware", "firmware", FIRMWARES, single=False),
         static("Country", "country", COUNTRIES, single=False),
-        expression("Pumps", "pump", "toString(pump_id)", single=False),
+        expression("Pumps", "pump", "leftPad(toString(pump_id), 4, '0')", single=False),
     ]
     return dashboard("Heat pumps · State × measurement explorer", tiles, filters)
 
@@ -250,7 +250,8 @@ GROUP BY t, mode ORDER BY t""", 0, 5, 24, 7),
             "round(avg(power_in), 2) AS `Electrical input`, round(avg(heat_out), 2) AS `Heat output`"), 12, 12, 12, 10),
         tile("COP while running", "line", series("round(avgIf(cop, compressor_on = 1), 2) AS COP"), 0, 22, 12, 10),
     ]
-    filters = [expression("Pump", "pump", "toString(pump_id)")]
+    # ClickStack sorts the dropdown values as strings; zero-padding makes that order numeric (toUInt32 drops the zeros).
+    filters = [expression("Pump", "pump", "leftPad(toString(pump_id), 4, '0')")]
     return dashboard("Heat pumps · Pump detail", tiles, filters)
 
 
