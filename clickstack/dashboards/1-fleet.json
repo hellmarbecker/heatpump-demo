@@ -3,7 +3,7 @@
   "name": "Heat pumps · Fleet overview",
   "tiles": [
     {
-      "id": "bb680c85649b45e6b1a2ea",
+      "id": "0072d04042234ef0adc883",
       "x": 0,
       "y": 0,
       "w": 5,
@@ -20,7 +20,7 @@
       }
     },
     {
-      "id": "69d8fe65689441bca62956",
+      "id": "69ce6b637495493991da13",
       "x": 5,
       "y": 0,
       "w": 5,
@@ -37,7 +37,7 @@
       }
     },
     {
-      "id": "590c8050353c4fef91cbf0",
+      "id": "82d2ba70f6f94ef498a121",
       "x": 10,
       "y": 0,
       "w": 5,
@@ -54,7 +54,7 @@
       }
     },
     {
-      "id": "47a929fd94e44583a23dad",
+      "id": "935cb474f077448eb9a0d7",
       "x": 15,
       "y": 0,
       "w": 5,
@@ -71,7 +71,7 @@
       }
     },
     {
-      "id": "935ea5dcf15e44f08b6aaf",
+      "id": "fa8ac478036d47d5a75e50",
       "x": 20,
       "y": 0,
       "w": 4,
@@ -88,7 +88,7 @@
       }
     },
     {
-      "id": "a13cb820c7d74063904af0",
+      "id": "10fc50bd78824c97b0af82",
       "x": 0,
       "y": 5,
       "w": 24,
@@ -106,7 +106,7 @@
       }
     },
     {
-      "id": "66467ff42057447a8363d2",
+      "id": "4daedb8632614ff69bc6eb",
       "x": 0,
       "y": 16,
       "w": 12,
@@ -124,7 +124,7 @@
       }
     },
     {
-      "id": "0c9058134c1d40f28897ed",
+      "id": "f51d2b7fcca147a38f84fa",
       "x": 12,
       "y": 16,
       "w": 12,
@@ -138,13 +138,28 @@
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (wide)",
         "name": "Active alarms",
-        "description": "Pumps whose latest report in the last 10 minutes carries an error code."
+        "description": "Pumps whose latest report in the last 10 minutes carries an error code. Click a row to open the pump.",
+        "onClick": {
+          "type": "dashboard",
+          "target": {
+            "mode": "template",
+            "template": "Heat pumps · Pump detail"
+          },
+          "whereLanguage": "sql",
+          "filters": [
+            {
+              "kind": "variableTemplate",
+              "variableName": "pump",
+              "template": "{{Pump}}"
+            }
+          ]
+        }
       }
     }
   ],
   "filters": [
     {
-      "id": "7a70e56f-f5b7-477f-8d08-6bc2935a8443",
+      "id": "e74d0442-af05-43f2-8395-5a2b550a1c75",
       "name": "Metric",
       "variableName": "metric",
       "type": "STATIC_LIST",
@@ -159,7 +174,7 @@
       "maxSelections": 1
     },
     {
-      "id": "4e6f8720-251d-42b9-a33e-fd5169ac03e3",
+      "id": "8581703c-6c53-4bc0-b3ce-a82a2551201d",
       "name": "By",
       "variableName": "dim",
       "type": "STATIC_LIST",

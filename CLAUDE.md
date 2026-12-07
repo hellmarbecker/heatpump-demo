@@ -115,7 +115,9 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   (`configType: "sql"`, `displayType`: number | line | stacked_bar | bar | table, `sqlTemplate`,
   `connection`, `source`, `name`, `description`); `filters[]` with `type` STATIC_LIST
   (`options`) or QUERY_EXPRESSION (`expression`, `source`), `variableName`, `maxSelections: 1`
-  for single select, `isVariableEnabled`, `isBroadcastEnabled`.
+  for single select, `isVariableEnabled`, `isBroadcastEnabled`. Table row clicks: `config.onClick`
+  = `{type: "dashboard", target: {mode: "template", template: "<dashboard name>"}, filters:
+  [{kind: "variableTemplate", variableName, template: "{{Column}}"}]}` (`OPEN_PUMP` in build.py).
 - Macros: `$__timeFilter(col)`, `$__timeInterval(col)` (time series only), `$__sourceTable`,
   `$__filters`, `$__filter(expr, $var)` → `expr IN (...)` or `1=1`. A bare `$var` renders as a
   quoted string, or `NULL` when nothing is selected; the dashboards use `coalesce($var, 'default')`.
@@ -134,6 +136,6 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 
 ## Ideas not done yet
 
-- ClickStack: clicking a pump in a table doesn't navigate to the pump dashboard; the explorer's
-  measurement list is fixed (22 variables) instead of searchable over all 1,500.
+- ClickStack: the explorer's measurement list is fixed (22 variables) instead of searchable
+  over all 1,500.
 - The Map-attributes schema option is described in the README but not benchmarked.

@@ -547,5 +547,8 @@ What differs from the React app:
   once per schema. ClickStack does not show query statistics, so a tile reads each tile's
   time, rows, bytes and memory from `system.query_log`. Each query is tagged with a
   `/* hp:<scenario>:<schema> */` comment.
-- **Clicking a pump:** a pump in a table does not open the pump detail page. Pick it in the
-  *Pump* filter instead.
+- **Clicking a pump:** a row in *Active alarms* (Fleet overview) or in the lowest/highest 15
+  pumps (Explorer) opens *Pump detail* for that pump, keeping the time range. This is a
+  table row click action (`onClick` in the JSON) that finds the dashboard by its name, so
+  it still works after a re-import. In the dropdowns, pump ids are zero-padded (`0007`)
+  because ClickStack sorts the values as text.

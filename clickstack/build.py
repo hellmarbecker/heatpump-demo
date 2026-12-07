@@ -24,7 +24,14 @@ ERROR_LABEL = ("transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'hi
                "'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown')")
 
 
-def tile(name: str, display: str, sql: str, x: int, y: int, w: int, h: int, description: str = "") -> dict:
+PUMP_DASHBOARD = "Heat pumps · Pump detail"
+# Row click on a table with a Pump column: open the Pump detail dashboard for that pump (same time range).
+OPEN_PUMP = {"type": "dashboard", "target": {"mode": "template", "template": PUMP_DASHBOARD}, "whereLanguage": "sql",
+             "filters": [{"kind": "variableTemplate", "variableName": "pump", "template": "{{Pump}}"}]}
+
+
+def tile(name: str, display: str, sql: str, x: int, y: int, w: int, h: int, description: str = "",
+         on_click: dict | None = None) -> dict:
     cfg = {
         "displayType": display,
         "granularity": "auto",
@@ -37,6 +44,8 @@ def tile(name: str, display: str, sql: str, x: int, y: int, w: int, h: int, desc
     }
     if description:
         cfg["description"] = description
+    if on_click:
+        cfg["onClick"] = on_click
     return {"id": uuid.uuid4().hex[:22], "x": x, "y": y, "w": w, "h": h, "config": cfg}
 
 
@@ -120,7 +129,8 @@ LEFT JOIN (
 ) AS s ON s.pump_id = a.pump_id
 LEFT JOIN heatpump.pumps AS p ON p.pump_id = a.pump_id
 ORDER BY a.code, a.pump_id
-LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes carries an error code."),
+LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes carries an error code. Click a row to open the pump.",
+             on_click=OPEN_PUMP),
     ]
     filters = [
         static("Metric", "metric", list(METRICS)),
@@ -200,8 +210,8 @@ INNER JOIN heatpump.pumps AS p ON p.pump_id = n.pump_id
 {EXPLORER_WHERE}
 GROUP BY grp ORDER BY grp""", 0, 11, 8, 12, "Grouped by the Group by filter: a pump attribute or a core state."),
         tile("Lowest 15 pumps", "table", top("ASC"), 8, 11, 8, 12,
-             "Under-performers are where the service team looks first."),
-        tile("Highest 15 pumps", "table", top("DESC"), 16, 11, 8, 12),
+             "Under-performers are where the service team looks first. Click a row to open the pump.", on_click=OPEN_PUMP),
+        tile("Highest 15 pumps", "table", top("DESC"), 16, 11, 8, 12, "Click a row to open the pump.", on_click=OPEN_PUMP),
     ]
     filters = [
         static("Measurement", "measure", MEASUREMENTS),
@@ -252,7 +262,7 @@ GROUP BY t, mode ORDER BY t""", 0, 5, 24, 7),
     ]
     # ClickStack sorts the dropdown values as strings; zero-padding makes that order numeric (toUInt32 drops the zeros).
     filters = [expression("Pump", "pump", "leftPad(toString(pump_id), 4, '0')")]
-    return dashboard("Heat pumps · Pump detail", tiles, filters)
+    return dashboard(PUMP_DASHBOARD, tiles, filters)
 
 
 # ---------------------------------------------------------------- Schemas (Schemas.tsx)
