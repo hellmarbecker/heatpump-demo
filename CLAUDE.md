@@ -1,0 +1,134 @@
+# CLAUDE.md
+
+Context for Claude sessions working on this repo. [README.md](README.md) is the user-facing
+documentation and holds all measured results; this file covers how to work here, the state of
+the environment, and what was learned along the way. Last updated 2026-12-07.
+
+## What this is
+
+Heat pump fleet telemetry demo on ClickHouse: a Python simulator (`generator/`, CLI `hpgen`) for
+up to 100k pumps × 1,800 variables reporting once a minute, a wide table and a narrow (EAV)
+table, a React/Vite/TS dashboard (`dashboard/`), and the same dashboard rebuilt in ClickStack
+(`clickstack/`). Main question explored: wide vs. narrow schema for "filter by state, aggregate
+measurements". README sections: *Schema design*, *Narrow alternative* (incl. background merges,
+the (pump_id, ts) experiment, the `by_pump` projection), *Load test: 100k pumps*, *Dashboard*,
+*The same dashboard in ClickStack*.
+
+```
+generator/   hpgen: catalog.py (1,800 variables), sim.py, fleet.py, schema.py (DDL), cli.py, config.py (.env)
+dashboard/   React app; src/source.ts builds the wide/narrow FROM clause; Vite proxy adds credentials, forces readonly=2
+clickstack/  build.py -> dashboards/*.json (ClickStack import files)
+tools/       analysis scripts: benchmarks, merges, sizing, load test, Cloud service create/copy
+schema/      ddl.sql, generated: `cd generator && uv run hpgen ddl > ../schema/ddl.sql`
+clickhouse/  docker-compose config for a local server
+```
+
+## Commands
+
+```bash
+cd generator && uv sync                                   # once
+uv run hpgen init --pumps 1000                            # tables + catalog + fleet (--drop to recreate)
+uv run hpgen backfill --days 2                            # history
+uv run hpgen stream                                       # live, one INSERT per minute; resumes if data < 6 h old
+uv run hpgen derive-narrow                                # fill telemetry_narrow from telemetry server-side
+cd dashboard && npm install && npm run dev                # http://localhost:5173
+python3 clickstack/build.py                               # regenerate ClickStack JSON
+uv run --project generator python tools/<script>.py -h    # from repo root; see tools/*.py docstrings
+```
+
+In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview server.
+
+## Working agreements (from the user)
+
+- **Secrets:** `.env` (repo root, gitignored) holds the ClickHouse password and a Cloud API key.
+  Never commit it, never print its values (redact when inspecting: `sed 's/=.*/=<redacted>/' .env`),
+  never put them in a URL or tool output. Leave `~/.env` alone entirely.
+- **Git:** commit or push only when asked; the user usually says "Commit the working tree changes
+  with a sensible message", then "push it" separately. Work directly on `master`.
+  End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **README:** results go in the README with the measured numbers and how they were measured,
+  plus caveats. When a later measurement contradicts an earlier statement, correct the old text
+  rather than only adding the new one. Re-derive ratios from the data before writing them.
+- **Scripts:** one-off analysis that proves useful goes into `tools/` with a docstring and
+  repo-relative paths (`tools/_ch.py` gives a client from `.env`).
+- Ask before destructive actions on the service (DROP, TRUNCATE, deleting dashboards).
+
+## Environment (as of 2026-12-07)
+
+- **ClickHouse Cloud service `heatpump-demo`**: AWS eu-central-1, 2 replicas × 4 vCPU / 16 GiB,
+  version 26.8, idle scaling after 15 min, org "HB's Organization". The service id and host are
+  in `.env` (`HEATPUMP_SERVICE_ID`, `CLICKHOUSE_HOST`) and in the Cloud console; they are kept
+  out of git on purpose (the IP access list is open). Created with
+  `tools/create_service.py`; data was copied from the older "Hellmar main" service with
+  `tools/copy_database.py`.
+- **Access from a new machine/account:** the credentials are only in the local `.env`. Copy
+  that file over a secure channel, or reset the `default` password in the Cloud console, or
+  create a fresh service with `tools/create_service.py` (needs `CLICKHOUSE_CLOUD_ORG_ID` and an
+  API key, see `.env.example`) and rebuild data with `hpgen init` + `backfill`.
+- **Data:** database `heatpump`, 1,000 pumps, sparse fill 10%, from 2026-12-04 16:56 UTC
+  (~4.7 GiB, wide + narrow incl. projection). A `hpgen stream` was running in a terminal on the
+  user's Mac; when it stops, restarting within 6 h resumes without a gap, later starts at "now".
+- **Leftover:** database `heatpump_load` (~8.3 GiB) from the 100k-pump load test. Results are in
+  the README; it can be dropped (ask first): `DROP DATABASE heatpump_load`.
+- **ClickStack** is enabled on the service (Cloud console sidebar → *ClickStack*, opens
+  hyperdx.clickhouse.cloud). It has one source, *Heat pump telemetry (wide)* (Logs type,
+  `heatpump.telemetry`, timestamp `ts`), and the four imported "Heat pumps · …" dashboards.
+  Defaults saved in the UI, not in the JSON: every dashboard opens on the last 24 h; the explorer
+  also with `compressor_on = on`, `defrost_active = off`.
+
+## Schema facts that bite
+
+- `heatpump.telemetry`: ORDER BY (pump_id, ts), daily partitions, TTL 180 d. Core variables are
+  non-Nullable, the other ~1,760 columns are `Nullable` (NULL = not reported). Vertical merges
+  are forced via table settings because a horizontal merge of 1,800 columns buffers all of them.
+- `heatpump.telemetry_narrow`: (var, pump_id, ts, value Float64), ORDER BY (var, pump_id, ts),
+  plus `PROJECTION by_pump (SELECT * ORDER BY pump_id, ts)` for one-pump queries. It needs
+  `lightweight_mutation_projection_mode = 'rebuild'` because `derive-narrow` redoes a partial hour
+  with a lightweight DELETE.
+- `ts` carries seconds (reports are jittered); use `toStartOfMinute(ts)` when counting minutes.
+- `pumps` is a ReplacingMergeTree; use `FINAL` where duplicates would matter.
+- Narrow queries that combine variables of one pump-minute need the pivot in
+  `dashboard/src/source.ts` (anyIf per variable, GROUP BY pump_id, ts). That GROUP BY is the
+  narrow schema's inherent cost.
+
+## Measuring
+
+- Always `clusterAllReplicas('default', system.<log>)`: queries and merges land on either replica.
+- `system.query_log` is flushed with a delay of up to ~15 s; for per-query stats use the query
+  summary with `wait_end_of_query=1` (clickhouse-connect `r.summary`: elapsed_ns, read_rows,
+  read_bytes, memory_usage), and query_log only for things like `projections`.
+- CPU: `ProfileEvents['OSCPUVirtualTimeMicroseconds']` (part_log, query_log) or
+  `ProfileEvent_OSCPUVirtualTimeMicroseconds` per second in metric_log = cores busy.
+- Compact parts (below `min_bytes_for_wide_part`, 1 GiB) don't report per-column sizes.
+- Comparing results: NaN != NaN, compare with a tolerance (see `tools/bench_schemas.py`).
+- An alias equal to a column name inside an aggregate (`argMax(error_code, ts) AS error_code`,
+  then `error_code` used again) causes ILLEGAL_AGGREGATION; use distinct aliases.
+
+## ClickStack notes
+
+- Workflow: edit `clickstack/build.py` → `python3 clickstack/build.py` →
+  `uv run --project generator python tools/check_clickstack_tiles.py` (runs every tile with the
+  macros expanded) → ClickStack *Dashboards › Import* (or *Import New Dashboard* from a dashboard's
+  ⋮ menu). Import maps the `connection` and `source` by name. Re-importing creates a new
+  dashboard; delete the old one and re-apply the UI defaults above.
+- File format (version 0.1.0): `tiles[]` with `x, y, w, h` on a 24-column grid and `config`
+  (`configType: "sql"`, `displayType`: number | line | stacked_bar | bar | table, `sqlTemplate`,
+  `connection`, `source`, `name`, `description`); `filters[]` with `type` STATIC_LIST
+  (`options`) or QUERY_EXPRESSION (`expression`, `source`), `variableName`, `maxSelections: 1`
+  for single select, `isVariableEnabled`, `isBroadcastEnabled`.
+- Macros: `$__timeFilter(col)`, `$__timeInterval(col)` (time series only), `$__sourceTable`,
+  `$__filters`, `$__filter(expr, $var)` → `expr IN (...)` or `1=1`. A bare `$var` renders as a
+  quoted string, or `NULL` when nothing is selected; the dashboards use `coalesce($var, 'default')`.
+  Keep `$__filter` arguments free of commas (use a column alias). A filter marked *Required*
+  blocks its tiles until something is selected, so the dashboards avoid it.
+- Browser automation: the 1Password extension's inline menu on ClickStack text fields makes the
+  Claude in Chrome tools fail with "Cannot access a chrome-extension:// URL of different
+  extension"; navigating the tab again recovers. Set plain inputs with `form_input`; typing into
+  the SQL (CodeMirror) editors works. *Export Dashboard* is a data: URL download; it can be read
+  in-page by overriding `HTMLAnchorElement.prototype.click` instead of downloading a file.
+
+## Ideas not done yet
+
+- ClickStack: clicking a pump in a table doesn't navigate to the pump dashboard; the explorer's
+  measurement list is fixed (22 variables) instead of searchable over all 1,500.
+- The Map-attributes schema option is described in the README but not benchmarked.

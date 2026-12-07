@@ -11,7 +11,11 @@ generator/  Python simulator (numpy + pyarrow + clickhouse-connect) â†’ INSERT â
 clickhouse/ docker-compose config: database + read-only `dashboard` user
 schema/     generated DDL (ddl.sql) for reference
 dashboard/  React + Vite + TS app, talks to ClickHouse HTTP through the Vite proxy
+clickstack/ the same dashboard as ClickStack import files (see below)
+tools/      benchmark, merge, sizing and load-test scripts behind the numbers below
 ```
+
+Working on this with Claude Code? [CLAUDE.md](CLAUDE.md) has the project state and conventions.
 
 ## Quick start
 
