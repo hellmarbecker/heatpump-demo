@@ -215,6 +215,7 @@ SETTINGS map_serialization_version = 'with_buckets',
          map_serialization_version_for_zero_level_parts = 'with_buckets'
 ```
 
+The full DDL of both tables is in [schema/map_ddl.sql](schema/map_ddl.sql).
 `tools/map_table.py` builds it from `telemetry` server-side, one day per INSERT (~3 min for
 4.45 M rows). It builds two variants: `telemetry_map` (default `basic` map serialization) and,
 with `--buckets`, `telemetry_map_b` (`with_buckets`). With `with_buckets` each map is split into
