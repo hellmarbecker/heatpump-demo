@@ -514,3 +514,33 @@ All queries use ClickHouse typed query parameters (`{col:Identifier}`,
 `{ids:Array(UInt32)}`, …), so user input is never concatenated into SQL. They run read-only:
 as the local `dashboard` user, and always with `readonly=2` forced by the Vite proxy. Every panel has a *show SQL* toggle with elapsed time, rows read,
 bytes read and peak memory.
+
+### The same dashboard in ClickStack
+
+[`clickstack/`](clickstack/) rebuilds the four pages as ClickStack dashboards on the same
+service. All tiles are raw SQL tiles. `python3 clickstack/build.py` writes
+`clickstack/dashboards/*.json`. To import them:
+
+1. In ClickStack (the *ClickStack* link in the Cloud console), go to *Team settings › Sources*
+   and add a Logs source called **Heat pump telemetry (wide)** on `heatpump.telemetry`, with
+   timestamp column `ts`.
+2. Go to *Dashboards › Import* and import each file.
+
+What differs from the React app:
+
+- **Dropdowns:** they are dashboard variables. The metric, pump attribute, measurement,
+  aggregation and group-by each have a fixed list. The measurement list has the 21 core
+  measurements plus `m_sensor_0008`, not a search over all 1,500.
+- **Explorer:** the state filters are fixed to `op_mode`, `compressor_on`,
+  `defrost_active` and `alarm_active`. It reads the measurement from the narrow table and
+  applies the state and pump filters from the wide table. The top and bottom 15 pumps are
+  two separate tables, not a toggle.
+- **Explorer defaults:** `compressor_on = on` and `defrost_active = off` were saved in the
+  ClickStack UI (*Save Query & Filters as Default*). They are not in the JSON.
+- **Pump detail:** the operating-mode strip is a stacked bar of minutes per mode per bucket.
+- **Schemas:** there is no wide/narrow header switch. Each reference query is shown twice,
+  once per schema. ClickStack does not show query statistics, so a tile reads each tile's
+  time, rows, bytes and memory from `system.query_log`. Each query is tagged with a
+  `/* hp:<scenario>:<schema> */` comment.
+- **Clicking a pump:** a pump in a table does not open the pump detail page. Pick it in the
+  *Pump* filter instead.

@@ -1,0 +1,257 @@
+{
+  "version": "0.1.0",
+  "name": "Heat pumps · State × measurement explorer",
+  "tiles": [
+    {
+      "id": "8f93c0952f9e4904a42f7a",
+      "x": 0,
+      "y": 0,
+      "w": 24,
+      "h": 11,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT $__timeInterval(n.ts) AS t, n.var AS measurement, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM heatpump.telemetry_narrow AS n\nINNER JOIN (\n  SELECT pump_id, ts, toString(pump_id) AS pump_s,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS w ON w.pump_id = n.pump_id AND w.ts = n.ts\nWHERE n.var = mv AND $__timeFilter(n.ts)\nGROUP BY t, measurement ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Measurement over time",
+        "description": "Rows (pump-minutes) that match the state filters and the pump selection; aggregation per time bucket."
+      }
+    },
+    {
+      "id": "26d5a6aea09d446fa8d17b",
+      "x": 0,
+      "y": 11,
+      "w": 8,
+      "h": 12,
+      "config": {
+        "displayType": "bar",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag, coalesce($group_by, 'op_mode') AS g\nSELECT multiIf(g = 'model', p.model, g = 'firmware', p.firmware, g = 'country', p.country, g = 'compressor_on', w.compressor_label, g = 'defrost_active', w.defrost_label, g = 'alarm_active', w.alarm_label, g = 'error_code', w.error_label, w.op_mode_label) AS grp, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM heatpump.telemetry_narrow AS n\nINNER JOIN (\n  SELECT pump_id, ts, toString(pump_id) AS pump_s,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS w ON w.pump_id = n.pump_id AND w.ts = n.ts\nINNER JOIN heatpump.pumps AS p ON p.pump_id = n.pump_id\nWHERE n.var = mv AND $__timeFilter(n.ts)\nGROUP BY grp ORDER BY grp",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Measurement by group",
+        "description": "Grouped by the Group by filter: a pump attribute or a core state."
+      }
+    },
+    {
+      "id": "468122fda4424de4b0b3f9",
+      "x": 8,
+      "y": 11,
+      "w": 8,
+      "h": 12,
+      "config": {
+        "displayType": "table",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM heatpump.telemetry_narrow AS n\nINNER JOIN (\n  SELECT pump_id, ts, toString(pump_id) AS pump_s,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS w ON w.pump_id = n.pump_id AND w.ts = n.ts\n  WHERE n.var = mv AND $__timeFilter(n.ts)\n  GROUP BY n.pump_id\n  ORDER BY v ASC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v ASC",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Lowest 15 pumps",
+        "description": "Under-performers are where the service team looks first."
+      }
+    },
+    {
+      "id": "5d1315f08aa240c583da75",
+      "x": 16,
+      "y": 11,
+      "w": 8,
+      "h": 12,
+      "config": {
+        "displayType": "table",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM heatpump.telemetry_narrow AS n\nINNER JOIN (\n  SELECT pump_id, ts, toString(pump_id) AS pump_s,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS w ON w.pump_id = n.pump_id AND w.ts = n.ts\n  WHERE n.var = mv AND $__timeFilter(n.ts)\n  GROUP BY n.pump_id\n  ORDER BY v DESC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v DESC",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Highest 15 pumps"
+      }
+    }
+  ],
+  "filters": [
+    {
+      "id": "ba19990b-c556-474d-938c-e0d82625f39e",
+      "name": "Measurement",
+      "variableName": "measure",
+      "type": "STATIC_LIST",
+      "options": [
+        "cop",
+        "t_outdoor",
+        "t_flow",
+        "t_return",
+        "t_flow_setpoint",
+        "t_dhw",
+        "t_room",
+        "t_suction",
+        "t_discharge",
+        "t_evaporator",
+        "p_high",
+        "p_low",
+        "compressor_freq",
+        "fan_speed",
+        "flow_rate",
+        "eev_position",
+        "inverter_temp",
+        "supply_voltage",
+        "current",
+        "power_in",
+        "heat_out",
+        "m_sensor_0008"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true,
+      "maxSelections": 1
+    },
+    {
+      "id": "5cad19b6-293d-4afd-8ecf-4bc15900d23d",
+      "name": "Aggregation",
+      "variableName": "agg",
+      "type": "STATIC_LIST",
+      "options": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "95th percentile",
+        "Sum"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true,
+      "maxSelections": 1
+    },
+    {
+      "id": "b31b1a90-16c9-4699-9d2f-f75a8455a560",
+      "name": "Group by",
+      "variableName": "group_by",
+      "type": "STATIC_LIST",
+      "options": [
+        "op_mode",
+        "model",
+        "firmware",
+        "country",
+        "compressor_on",
+        "defrost_active",
+        "alarm_active",
+        "error_code"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true,
+      "maxSelections": 1
+    },
+    {
+      "id": "36f60d2a-6057-4d8b-8070-3b77fed55ea3",
+      "name": "op_mode",
+      "variableName": "op_mode",
+      "type": "STATIC_LIST",
+      "options": [
+        "standby",
+        "heating",
+        "dhw",
+        "cooling"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "407d311c-9357-4272-9659-2d824f547ae6",
+      "name": "compressor_on",
+      "variableName": "compressor_on",
+      "type": "STATIC_LIST",
+      "options": [
+        "on",
+        "off"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "80568719-2303-44e3-9e2d-68f88d67313c",
+      "name": "defrost_active",
+      "variableName": "defrost_active",
+      "type": "STATIC_LIST",
+      "options": [
+        "on",
+        "off"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "2a397c2e-df82-40da-a00d-86dca48c18fc",
+      "name": "alarm_active",
+      "variableName": "alarm_active",
+      "type": "STATIC_LIST",
+      "options": [
+        "on",
+        "off"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "6a6d0e50-6ead-4597-88e6-999ecddec0c3",
+      "name": "Model",
+      "variableName": "model",
+      "type": "STATIC_LIST",
+      "options": [
+        "AW-12",
+        "AW-16 Pro",
+        "AW-6",
+        "AW-9",
+        "HX-12 Hybrid",
+        "HX-8 Hybrid"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "d891c7fa-25ee-41f3-b206-d8ba68962846",
+      "name": "Firmware",
+      "variableName": "firmware",
+      "type": "STATIC_LIST",
+      "options": [
+        "4.2.1",
+        "4.3.0",
+        "5.0.2"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "9be0c34f-281a-43a0-856a-095b562c1235",
+      "name": "Country",
+      "variableName": "country",
+      "type": "STATIC_LIST",
+      "options": [
+        "AT",
+        "CH",
+        "DE",
+        "DK",
+        "FR",
+        "IT",
+        "NL",
+        "NO",
+        "PL",
+        "SE"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "74542061-80e6-4a1b-a2c7-be839a5066e1",
+      "name": "Pumps",
+      "variableName": "pump",
+      "type": "QUERY_EXPRESSION",
+      "expression": "toString(pump_id)",
+      "source": "Heat pump telemetry (wide)",
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    }
+  ],
+  "containers": []
+}

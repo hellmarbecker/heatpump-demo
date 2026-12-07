@@ -1,0 +1,248 @@
+{
+  "version": "0.1.0",
+  "name": "Heat pumps · Schemas",
+  "tiles": [
+    {
+      "id": "f72cbc4da17d4f969de0f7",
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 6,
+      "config": {
+        "displayType": "table",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT table AS Table, sum(rows) AS Rows,\n       formatReadableSize(sum(data_compressed_bytes)) AS Compressed,\n       formatReadableSize(sum(data_uncompressed_bytes)) AS Uncompressed,\n       round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 1) AS Ratio,\n       count() AS Parts\nFROM system.parts\nWHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow') AND active\nGROUP BY table ORDER BY table",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Storage",
+        "description": "The same simulated data in both layouts."
+      }
+    },
+    {
+      "id": "6e4f1041bc2b4c7889b193",
+      "x": 12,
+      "y": 0,
+      "w": 12,
+      "h": 6,
+      "config": {
+        "displayType": "table",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT extract(query, 'hp:([a-z0-9]+):') AS Scenario,\n       extract(query, 'hp:[a-z0-9]+:([a-z]+)') AS Schema,\n       count() AS Runs,\n       round(avg(query_duration_ms)) AS `Avg ms`,\n       formatReadableQuantity(avg(read_rows)) AS `Rows read`,\n       formatReadableSize(avg(read_bytes)) AS `Bytes read`,\n       formatReadableSize(avg(memory_usage)) AS `Peak memory`\nFROM clusterAllReplicas('default', system.query_log)\nWHERE event_time > now() - INTERVAL 1 HOUR AND type = 'QueryFinish'\n  AND query LIKE '%/* hp:%' AND query NOT LIKE '%system.query_log%'\nGROUP BY Scenario, Schema ORDER BY Scenario, Schema",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Query cost per scenario (last hour, from query_log)",
+        "description": "Timings of the scenario tiles below. Refresh the dashboard, then this tile, to compare wide and narrow."
+      }
+    },
+    {
+      "id": "62be60b84b4842069467d5",
+      "x": 0,
+      "y": 6,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:core:wide */\nSELECT $__timeInterval(ts) AS t, avg(cop) AS v\nFROM heatpump.telemetry\nWHERE $__timeFilter(ts) AND compressor_on = 1 AND defrost_active = 0\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "State filter + measurement, all pumps · wide"
+      }
+    },
+    {
+      "id": "180b7219db334da686a24d",
+      "x": 12,
+      "y": 6,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:core:narrow */\nSELECT $__timeInterval(ts) AS t, avg(cop) AS v\nFROM (\n  SELECT pump_id, ts,\n         anyIf(value, var = 'cop') AS cop,\n         anyIf(value, var = 'compressor_on') AS compressor_on,\n         anyIf(value, var = 'defrost_active') AS defrost_active\n  FROM heatpump.telemetry_narrow\n  WHERE var IN ('cop', 'compressor_on', 'defrost_active') AND $__timeFilter(ts)\n  GROUP BY pump_id, ts\n)\nWHERE $__timeFilter(ts) AND compressor_on = 1 AND defrost_active = 0\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "State filter + measurement, all pumps · narrow"
+      }
+    },
+    {
+      "id": "3f276fe4ed72422fa639e3",
+      "x": 0,
+      "y": 14,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:pump:wide */\nSELECT $__timeInterval(ts) AS t, avg(t_outdoor), avg(t_flow), avg(t_return), avg(t_dhw), avg(power_in), avg(heat_out), avgIf(cop, compressor_on = 1)\nFROM heatpump.telemetry\nWHERE pump_id = 1 AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One pump, 8 variables · wide"
+      }
+    },
+    {
+      "id": "f91b63378110434e9aad5a",
+      "x": 12,
+      "y": 14,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:pump:narrow */\nSELECT $__timeInterval(ts) AS t, avg(t_outdoor), avg(t_flow), avg(t_return), avg(t_dhw), avg(power_in), avg(heat_out), avgIf(cop, compressor_on = 1)\nFROM (\n  SELECT pump_id, ts,\n         anyIf(value, var = 't_outdoor') AS t_outdoor,\n         anyIf(value, var = 't_flow') AS t_flow,\n         anyIf(value, var = 't_return') AS t_return,\n         anyIf(value, var = 't_dhw') AS t_dhw,\n         anyIf(value, var = 'power_in') AS power_in,\n         anyIf(value, var = 'heat_out') AS heat_out,\n         anyIf(value, var = 'cop') AS cop,\n         anyIf(value, var = 'compressor_on') AS compressor_on\n  FROM heatpump.telemetry_narrow\n  WHERE var IN ('t_outdoor', 't_flow', 't_return', 't_dhw', 'power_in', 'heat_out', 'cop', 'compressor_on') AND pump_id = 1 AND $__timeFilter(ts)\n  GROUP BY pump_id, ts\n)\nWHERE pump_id = 1 AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One pump, 8 variables · narrow"
+      }
+    },
+    {
+      "id": "0f505805049a42df9a4c12",
+      "x": 0,
+      "y": 22,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "bar",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:fleet:wide */\nSELECT p.firmware AS firmware, 100 * sumIf(defrost_active, compressor_on = 1) / countIf(compressor_on = 1) AS v\nFROM heatpump.telemetry AS t\nINNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id\nWHERE $__timeFilter(t.ts)\nGROUP BY p.firmware ORDER BY p.firmware",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Fleet KPI by firmware (join) · wide"
+      }
+    },
+    {
+      "id": "041619a0bb474095bdf6a8",
+      "x": 12,
+      "y": 22,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "bar",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:fleet:narrow */\nSELECT p.firmware AS firmware, 100 * sumIf(defrost_active, compressor_on = 1) / countIf(compressor_on = 1) AS v\nFROM (\n  SELECT pump_id, ts,\n         anyIf(value, var = 'defrost_active') AS defrost_active,\n         anyIf(value, var = 'compressor_on') AS compressor_on\n  FROM heatpump.telemetry_narrow\n  WHERE var IN ('defrost_active', 'compressor_on') AND $__timeFilter(ts)\n  GROUP BY pump_id, ts\n) AS t\nINNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id\nWHERE $__timeFilter(t.ts)\nGROUP BY p.firmware ORDER BY p.firmware",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Fleet KPI by firmware (join) · narrow"
+      }
+    },
+    {
+      "id": "005b4cfc671c411c83b1da",
+      "x": 0,
+      "y": 30,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:sparse:wide */\nSELECT $__timeInterval(ts) AS t, avg(m_sensor_0008) AS v\nFROM heatpump.telemetry\nWHERE $__timeFilter(ts) AND compressor_on = 1\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Sparse measurement + state filter · wide"
+      }
+    },
+    {
+      "id": "4256368e86fd48da9a9cc1",
+      "x": 12,
+      "y": 30,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:sparse:narrow */\nSELECT $__timeInterval(ts) AS t, avg(m_sensor_0008) AS v\nFROM (\n  SELECT pump_id, ts,\n         anyIf(toNullable(value), var = 'm_sensor_0008') AS m_sensor_0008,\n         anyIf(value, var = 'compressor_on') AS compressor_on\n  FROM heatpump.telemetry_narrow\n  WHERE var IN ('m_sensor_0008', 'compressor_on') AND $__timeFilter(ts)\n  GROUP BY pump_id, ts\n)\nWHERE $__timeFilter(ts) AND compressor_on = 1\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Sparse measurement + state filter · narrow"
+      }
+    },
+    {
+      "id": "1d9f6dc2f5c6483d8a8a6f",
+      "x": 0,
+      "y": 38,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:sparse1:wide */\nSELECT toStartOfHour(ts) AS t, avg(m_sensor_0008) AS v\nFROM heatpump.telemetry\nWHERE $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One sparse variable, all pumps · wide"
+      }
+    },
+    {
+      "id": "01fa6a16897d4479aee7b4",
+      "x": 12,
+      "y": 38,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:sparse1:narrow */\nSELECT toStartOfHour(ts) AS t, avg(m_sensor_0008) AS v\nFROM (SELECT pump_id, ts, value AS m_sensor_0008 FROM heatpump.telemetry_narrow WHERE var IN ('m_sensor_0008') AND $__timeFilter(ts))\nWHERE $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One sparse variable, all pumps · narrow"
+      }
+    },
+    {
+      "id": "0b11dddacbd548b3a2781b",
+      "x": 0,
+      "y": 46,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:one:wide */\nSELECT toStartOfHour(ts) AS t, avg(t_outdoor) AS v\nFROM heatpump.telemetry\nWHERE $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One variable, all pumps · wide"
+      }
+    },
+    {
+      "id": "9561dccdf506425e8d8953",
+      "x": 12,
+      "y": 46,
+      "w": 12,
+      "h": 8,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "/* hp:one:narrow */\nSELECT toStartOfHour(ts) AS t, avg(t_outdoor) AS v\nFROM (SELECT pump_id, ts, value AS t_outdoor FROM heatpump.telemetry_narrow WHERE var IN ('t_outdoor') AND $__timeFilter(ts))\nWHERE $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "One variable, all pumps · narrow"
+      }
+    }
+  ],
+  "filters": [],
+  "containers": []
+}

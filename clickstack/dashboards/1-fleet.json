@@ -1,0 +1,177 @@
+{
+  "version": "0.1.0",
+  "name": "Heat pumps · Fleet overview",
+  "tiles": [
+    {
+      "id": "bb680c85649b45e6b1a2ea",
+      "x": 0,
+      "y": 0,
+      "w": 5,
+      "h": 5,
+      "config": {
+        "displayType": "number",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT uniq(pump_id) AS value\nFROM heatpump.telemetry\nWHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Pumps reporting (last 10 min)"
+      }
+    },
+    {
+      "id": "69d8fe65689441bca62956",
+      "x": 5,
+      "y": 0,
+      "w": 5,
+      "h": 5,
+      "config": {
+        "displayType": "number",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT round(100 * avg(compressor_on), 1) AS value\nFROM heatpump.telemetry\nWHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Compressors running (%)"
+      }
+    },
+    {
+      "id": "590c8050353c4fef91cbf0",
+      "x": 10,
+      "y": 0,
+      "w": 5,
+      "h": 5,
+      "config": {
+        "displayType": "number",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT round(avgIf(cop, op_mode = 1 AND defrost_active = 0), 2) AS value\nFROM heatpump.telemetry\nWHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Avg heating COP"
+      }
+    },
+    {
+      "id": "47a929fd94e44583a23dad",
+      "x": 15,
+      "y": 0,
+      "w": 5,
+      "h": 5,
+      "config": {
+        "displayType": "number",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT round(sum(power_in) / 10 / 1000, 2) AS value\nFROM heatpump.telemetry\nWHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Fleet electrical load (MW)"
+      }
+    },
+    {
+      "id": "935ea5dcf15e44f08b6aaf",
+      "x": 20,
+      "y": 0,
+      "w": 4,
+      "h": 5,
+      "config": {
+        "displayType": "number",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT uniqIf(pump_id, alarm_active = 1) AS value\nFROM heatpump.telemetry\nWHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Pumps in alarm"
+      }
+    },
+    {
+      "id": "a13cb820c7d74063904af0",
+      "x": 0,
+      "y": 5,
+      "w": 24,
+      "h": 11,
+      "config": {
+        "displayType": "line",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avg(power_in) * uniq(pump_id)) AS `Electrical input (kW)`,\n       round(avg(heat_out) * uniq(pump_id)) AS `Heat output (kW)`\nFROM heatpump.telemetry\nWHERE $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Fleet electrical load vs. heat delivered (kW)",
+        "description": "Average per pump × pumps reporting, per bucket."
+      }
+    },
+    {
+      "id": "66467ff42057447a8363d2",
+      "x": 0,
+      "y": 16,
+      "w": 12,
+      "h": 12,
+      "config": {
+        "displayType": "bar",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "WITH coalesce($metric, 'Defrost share of run time (%)') AS m,\n     coalesce($dim, 'firmware') AS d\nSELECT multiIf(d = 'model', p.model, d = 'country', p.country, p.firmware) AS grp,\n       round(multiIf(m = 'Heating COP', avgIf(t.cop, t.op_mode = 1 AND t.defrost_active = 0), m = 'Time in alarm (%)', 100 * avg(t.alarm_active), m = 'Low-side pressure while running (bar)', avgIf(t.p_low, t.compressor_on = 1), 100 * sumIf(t.defrost_active, t.compressor_on = 1) / countIf(t.compressor_on = 1)), 3) AS v\nFROM heatpump.telemetry AS t\nINNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id\nWHERE $__timeFilter(t.ts)\nGROUP BY grp ORDER BY grp",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Fleet KPI by pump attribute",
+        "description": "Pick the metric and the pump attribute with the Metric and By filters above."
+      }
+    },
+    {
+      "id": "0c9058134c1d40f28897ed",
+      "x": 12,
+      "y": 16,
+      "w": 12,
+      "h": 12,
+      "config": {
+        "displayType": "table",
+        "granularity": "auto",
+        "alignDateRangeToGranularity": true,
+        "configType": "sql",
+        "sqlTemplate": "SELECT a.pump_id AS Pump,\n       concat(toString(a.code), ' · ', a.label) AS Error,\n       s.since AS `First error (24 h)`,\n       p.model AS Model, p.firmware AS Firmware, p.country AS Country\nFROM (\n  SELECT pump_id, argMax(error_code, ts) AS code, argMax(transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown'), ts) AS label\n  FROM heatpump.telemetry\n  WHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE\n  GROUP BY pump_id HAVING code != 0\n) AS a\nLEFT JOIN (\n  SELECT pump_id, min(ts) AS since\n  FROM heatpump.telemetry\n  WHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 1 DAY - INTERVAL 10 MINUTE AND error_code != 0\n  GROUP BY pump_id\n) AS s ON s.pump_id = a.pump_id\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = a.pump_id\nORDER BY a.code, a.pump_id\nLIMIT 50",
+        "connection": "heatpump-demo",
+        "source": "Heat pump telemetry (wide)",
+        "name": "Active alarms",
+        "description": "Pumps whose latest report in the last 10 minutes carries an error code."
+      }
+    }
+  ],
+  "filters": [
+    {
+      "id": "7a70e56f-f5b7-477f-8d08-6bc2935a8443",
+      "name": "Metric",
+      "variableName": "metric",
+      "type": "STATIC_LIST",
+      "options": [
+        "Defrost share of run time (%)",
+        "Heating COP",
+        "Time in alarm (%)",
+        "Low-side pressure while running (bar)"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true,
+      "maxSelections": 1
+    },
+    {
+      "id": "4e6f8720-251d-42b9-a33e-fd5169ac03e3",
+      "name": "By",
+      "variableName": "dim",
+      "type": "STATIC_LIST",
+      "options": [
+        "firmware",
+        "model",
+        "country"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true,
+      "maxSelections": 1
+    }
+  ],
+  "containers": []
+}
