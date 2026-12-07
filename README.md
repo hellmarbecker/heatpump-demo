@@ -386,6 +386,40 @@ core at this scale, while the pivot costs every core-use-case query 10× the mem
 recommendation stays: wide, with merge capacity planned for it, and a narrow side table if the
 long tail of rare variables grows.
 
+**Experiment: narrow ordered by `(pump_id, ts)`.** Why `var` comes first in the narrow key: a
+copy of `telemetry_narrow` that differs only in `ORDER BY (pump_id, ts)` (`telemetry_narrow_pk`,
+492.6 M rows copied server-side, row counts identical), run through the same six scenarios over
+the same fixed 24 h window. Times are three warm runs after one cold run. Rows, bytes and memory
+come from `system.query_log`, so memory reads higher than in the table above. Compare within this
+table only. All three tables return the same results.
+
+| Scenario | Wide | Narrow `(var, pump_id, ts)` | Narrow `(pump_id, ts)` |
+|---|---|---|---|
+| State filter + measurement (core) | 62–66 ms, 1.5 M rows, 14 MB, 81 MB mem | 104–142 ms, 4.7 M, 80 MB, 187 MB | **2.1–3.3 s**, 210 M, 3.7 GB, 238 MB |
+| One pump, 8 variables | 61 ms, 14 k rows, 0.4 MB, 90 MB mem | 29–92 ms, 688 k, 12 MB, 64 MB | **22–23 ms**, 279 k, 5 MB, 53 MB |
+| Fleet KPI by firmware (join) | 69–71 ms, 1.5 M, 14 MB, 77 MB | 97–100 ms, 3.1 M, 54 MB, 130 MB | **2.5–2.6 s**, 253 M, 4.3 GB, 243 MB |
+| Sparse measurement + state filter | 57–61 ms, 1.5 M, 15 MB, 60 MB | 76–110 ms, 1.7 M, 30 MB, 107 MB | **2.1–2.2 s**, 204 M, 3.6 GB, 238 MB |
+| One sparse variable | 50–52 ms, 1.5 M, 14 MB, 44 MB | 16–17 ms, 172 k, 2.3 MB, 40 MB | 457–473 ms, 52 M, 715 MB, 229 MB |
+| One core variable | 50–61 ms, 1.5 M, 12 MB, 46 MB | 29–31 ms, 1.6 M, 22 MB, 51 MB | **1.3 s**, 167 M, 2.4 GB, 233 MB |
+
+The "one core variable" figures for the `(pump_id, ts)` table come from the server's per-query
+summary instead of the query log.
+
+- **Faster only for one pump:** 22 ms, ahead of both wide and the `var`-first narrow table,
+  because all of a pump's values are in one key range instead of one per variable.
+- **8–37× slower for every fleet-wide query**, at about 2× the memory. Without `var` in the key,
+  a query over all pumps reads every variable's rows in the window (up to 4.3 GB to use 2–3 of
+  the ~162 variables per pump-minute). With `pump_id` first, a time filter only prunes by daily
+  partition. The core use case goes from ~0.1 s to 2–3 s, about 40× wide.
+- **3.2× the storage:** 2.74 GB instead of 0.85 GB, 5.6 instead of 1.6–2.0 bytes per row.
+  Neighbouring rows now belong to different variables, so `value` with its `Delta` codec takes
+  3.4 instead of 1.0 bytes per row, `var` 0.49 instead of 0.002, and the hidden `_block_offset`
+  column 1.76 instead of 0.24.
+
+At 100k pumps the fleet queries would read ~100× more, roughly 400 GB per 24 h query, so this key
+is out for the core use case. If one-pump queries matter, a projection ordered by `(pump_id, ts)`
+on the `var`-first table would give that speed without the rest of the cost.
+
 ## Dashboard
 
 - **Fleet overview:** live KPIs (last 10 minutes), fleet load vs. heat delivered,
