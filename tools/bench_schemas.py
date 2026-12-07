@@ -1,12 +1,16 @@
-"""Benchmark the six Schemas-tab scenarios on the wide and the narrow table.
+"""Benchmark the six Schemas-tab scenarios on the wide, the narrow and the map tables.
 
 Same SQL as dashboard/src/source.ts and pages/Schemas.tsx. Each query runs once cold and three
 times warm; time, rows, bytes and memory come from the query summary (wait_end_of_query=1), the
-projection used from system.query_log. The results of wide and narrow are compared.
+projection used from system.query_log. Every table's results are compared with the first's.
 
     uv run --project generator python tools/bench_schemas.py                    # last 24 h, heatpump
     uv run --project generator python tools/bench_schemas.py --db heatpump_load --hours 1
     uv run --project generator python tools/bench_schemas.py --tables wide narrow narrow_pk
+
+`map` / `map_b` are the hybrid Map tables (core variables as columns, sparse ones as map keys)
+with basic and with_buckets serialization; build them with tools/map_table.py [--buckets]. They
+are a snapshot, so the window ends at the oldest max(ts) of the tables compared.
 
 `narrow_pk` is the (pump_id, ts)-ordered experiment table (README: "Experiment: narrow ordered
 by (pump_id, ts)"); it no longer exists, recreate it with tools/narrow_pk.py first.
@@ -25,13 +29,20 @@ from hpgen.catalog import CATALOG
 CORE = {v.name for v in CATALOG if v.core}
 TIME = "ts >= {from:DateTime} AND ts < {to:DateTime}"
 PF = f"pump_id = 1 AND {TIME}"
-TABLES = {"narrow": "telemetry_narrow", "narrow_pk": "telemetry_narrow_pk"}
+KIND = {v.name: v.kind for v in CATALOG}
+MAP_OF = {"state": "states", "measurement": "measurements"}
+TABLES = {"wide": "telemetry", "narrow": "telemetry_narrow", "narrow_pk": "telemetry_narrow_pk",
+          "map": "telemetry_map", "map_b": "telemetry_map_b"}
 
 
 def source(db: str, table: str, vs: list[str], pre: str) -> str:
     if table == "wide":
         return f"{db}.telemetry"
     t = f"{db}.{TABLES[table]}"
+    if table.startswith("map"):  # core = column; sparse = map key, absent key = NULL as in the wide table
+        cols = ", ".join(v if v in CORE else f"{MAP_OF[KIND[v]]}['{v}'] AS {v}"
+                         for v in vs)
+        return f"(SELECT pump_id, ts, {cols} FROM {t} WHERE {pre})"
     inl = "[" + ",".join(f"'{v}'" for v in vs) + "]"
     if len(vs) == 1:
         return f"(SELECT pump_id, ts, value AS {vs[0]} FROM {t} WHERE var IN {inl} AND {pre})"
@@ -64,10 +75,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default="heatpump")
     ap.add_argument("--hours", type=float, default=24, help="window length, ending 2 minutes ago")
-    ap.add_argument("--tables", nargs="+", default=["wide", "narrow"], choices=["wide", "narrow", "narrow_pk"])
+    ap.add_argument("--tables", nargs="+", default=["wide", "narrow"], choices=list(TABLES))
     a = ap.parse_args()
     c = client()
-    p = {"to": c.command(f"SELECT least(toStartOfMinute(now()) - INTERVAL 2 MINUTE, (SELECT max(ts) + 1 FROM {a.db}.telemetry))")}
+    newest = ", ".join(f"(SELECT max(ts) + 1 FROM {a.db}.{TABLES[t]})" for t in a.tables if not t.startswith("narrow"))
+    p = {"to": c.command(f"SELECT least(toStartOfMinute(now()) - INTERVAL 2 MINUTE, {newest or 'now()'})")}
     p["from"] = c.command(f"SELECT toDateTime({{t:DateTime}}) - {int(a.hours * 3600)}", parameters={"t": p["to"]})
     print("window", p["from"], "-", p["to"], flush=True)
     sc = scenarios(a.db)

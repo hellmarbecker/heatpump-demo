@@ -198,35 +198,94 @@ data) as a live alternative. Switch the dashboard header from *Wide* to *Narrow*
 panel runs the same question against the narrow table. The *Schemas* tab compares storage and
 runs six reference queries on both. See [Narrow alternative](#narrow-alternative) below.
 
-### 3. Map attributes ("OTel/log style") — `Map(LowCardinality(String), Float32)`
+### 3. Map attributes ("OTel/log style"): hybrid, measured
+
+Benchmarked as a hybrid: the 38 core variables that every pump reports stay typed columns, and
+only the sparse long tail goes into maps, one key per reported value. A missing key means "not
+reported", which is what NULL means in the wide table.
 
 ```sql
-CREATE TABLE telemetry_map (
-  pump_id UInt32, ts DateTime,
-  states Map(LowCardinality(String), UInt16),
-  measurements Map(LowCardinality(String), Float32),
-  INDEX idx_mkeys mapKeys(measurements) TYPE bloom_filter
-) ORDER BY (pump_id, ts)
+CREATE TABLE heatpump.telemetry_map_b (
+  pump_id UInt32, ts DateTime, cop Float32, compressor_on UInt8, …,   -- 38 core columns, as in telemetry
+  states       Map(LowCardinality(String), Nullable(UInt8))   CODEC(ZSTD(1)),  -- 288 sparse states
+  measurements Map(LowCardinality(String), Nullable(Float32)) CODEC(ZSTD(1)),  -- 1,474 sparse measurements
+  INDEX idx_mkeys mapKeys(measurements) TYPE bloom_filter GRANULARITY 1
+) ENGINE = MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (pump_id, ts)
+SETTINGS map_serialization_version = 'with_buckets',
+         map_serialization_version_for_zero_level_parts = 'with_buckets'
 ```
 
-**Pros**
-- One row per pump-minute, as in the wide table, so state filter and measurement stay on
-  the same row with no pivot.
-- New variables need no DDL. This is what the OpenTelemetry logs/traces schema does with
-  `LogAttributes` / `ResourceAttributes`.
+`tools/map_table.py` builds it from `telemetry` server-side, one day per INSERT (~3 min for
+4.45 M rows). It builds two variants: `telemetry_map` (default `basic` map serialization) and,
+with `--buckets`, `telemetry_map_b` (`with_buckets`). With `with_buckets` each map is split into
+buckets by key hash, so reading one key reads only its bucket. A query reads a sparse variable
+as `measurements['m_sensor_0008']`; the benchmark rewrites the wide query that way
+(`tools/bench_schemas.py --tables wide narrow map map_b`).
 
-**Cons**
-- **Reading one key reads the whole map.** `measurements['cop']` has to decompress all 1,500
-  keys and values of every row it touches (with the default serialization). That throws away
-  the main columnar advantage: the core query reads roughly *all* measurement data instead of
-  two columns.
-- Keys are stored in every row (LowCardinality helps, but not fully), and values of
-  different variables are interleaved, so compression is much worse.
-- Bloom-filter indexes on `mapKeys` / `mapValues` only help *find rows that contain a key or
-  value* (needle-in-haystack, as in logs). They do nothing for "aggregate this key over
-  everything", which is this workload.
-- Maps fit sparse, low-volume, open-ended tags. Sparsity makes the map smaller (~160 entries
-  instead of 1,800), but reading one key still reads all of them.
+**Two details decide whether this works:**
+- **Nullable values.** With a plain `Float32` value type, `m['k']` returns 0 for a missing key,
+  so `avg` comes out wrong: 1.69 instead of 31.69 for `m_sensor_0008`, because 95% of the rows
+  don't report it. The way around that, `if(mapContains(m, 'k'), m['k'], NULL)`, reads every key
+  of every row. On `with_buckets` it is slower than on `basic`: 4.2 s and 1.57 GB for one sparse
+  variable over 24 h. With `Nullable` values, `m['k']` returns NULL for a missing key and stays
+  a read of one bucket.
+- **Wide parts.** The map tables' parts (~90 MB each, 16 per table) fall below
+  `min_bytes_for_wide_part` (1 GiB) and would be Compact, unlike any part at production size.
+  The tables force `min_bytes_for_wide_part = 0`.
+
+**Measured** on the same service, data and method as the
+[narrow benchmark](#narrow-alternative): 1,000 pumps, 10% fill, the six reference queries over
+the 24 h up to the map tables' snapshot (2026-12-06 19:06 to 2026-12-07 19:06 UTC). All results matched the wide
+table's.
+
+| Query (24 h) | Wide | Narrow | Map, basic | Map, with_buckets |
+|---|---|---|---|---|
+| core: COP while heating, all pumps | 85 ms, 14 MB | 132–146 ms, 86 MB | 29–34 ms, 24 MB | **30–31 ms**, 24 MB |
+| pump: one pump, 3 variables | 76–78 ms, 0.6 MB | 29–30 ms, 6 MB | **24 ms**, 0.3 MB | 24–25 ms, 0.3 MB |
+| fleet: 3 core variables by model | 87–93 ms, 14 MB | 124–125 ms, 58 MB | **39–41 ms**, 24 MB | 39–44 ms, 24 MB |
+| sparse: sparse measurement, filtered by state | **74–77 ms**, 16 MB | 83 ms, 32 MB | 790–818 ms, 1,889 MB | 99 ms, 26 MB |
+| sparse1: one sparse measurement | 65–67 ms, 14 MB | **29 ms**, 2.5 MB | 763–790 ms, 1,887 MB | 91–92 ms, 23 MB |
+| one: one core measurement | 62–69 ms, 13 MB | 39–44 ms, 24 MB | **20–21 ms**, 21 MB | 20–21 ms, 21 MB |
+
+What this shows:
+- **`basic` maps read the whole map.** One sparse key costs 1.9 GB and ~0.8 s, 10–12× the wide
+  table. **`with_buckets` fixes that:** 23–26 MB and ~95 ms, 1.3–1.4× the wide table. Narrow
+  still wins a single sparse variable (sparse1).
+- **Queries on core columns are 2–3× faster than on the wide table** even though they read more
+  rows. The map tables' rows are ~1 KB raw against ~8 KB in the wide table, so adaptive
+  granularity gives them full 8,192-row granules and coarser pruning (2.59 M rows read against
+  1.57 M). The time goes elsewhere. On a fully merged day (2026-12-05) both tables read exactly
+  the same 1.44 M rows and 11.5 MB for `avg(t_outdoor)`, and the wide table still takes 44 ms
+  against 17 ms. That is the per-query overhead of a part with 1,802 columns. In the 24 h window
+  the live wide table also has unmerged Compact parts, which is where its 130–170 MB peak memory
+  comes from (10–30 MB for the map tables).
+- **Storage is about the same as wide.** Compared on merged Wide parts:
+
+  | Bytes per pump-minute | Wide | Map, basic | Map, with_buckets |
+  |---|---|---|---|
+  | 38 core columns | 24.9 | 24.9 | 25.0 |
+  | 288 sparse states | 13.4 | 15.8 | 15.7 |
+  | 1,474 sparse measurements | 275.7 | 298.2 | 293.9 |
+  | **Total** compressed (raw) | **314** (8,080) | 339 (925) | 335 (997) |
+
+  The maps are 7% larger than the wide table's sparse columns. Raw, a map stores only reported
+  values (102 measurements and 21 states per row on average), so it is 8× smaller than the
+  wide table's value slots plus NULL maps. It compresses less (3× against 26×), because keys and
+  values of different variables are interleaved. Keys cost little, being LowCardinality.
+- The bloom-filter index on `mapKeys` is not used by any of these queries. It only helps find
+  rows that contain a key (needle-in-haystack, as in logs), not aggregate a key over everything.
+
+**Pros:** one row per pump-minute, so a state filter and a measurement stay on the same row
+with no pivot. New variables need no DDL (this is what the OpenTelemetry schema does with
+`LogAttributes`). A table of 40 columns instead of 1,802 is faster to query and lighter to
+merge.
+
+**Cons:** it needs the `with_buckets` map serialization of a recent ClickHouse (measured on 26.8) and `Nullable` map values, or
+sparse reads fall back to whole-map reads or wrong averages. The value type is one per map, so
+states and measurements need a map each, and integer counters would need another. Sparse
+variables carry no type, codec or comment of their own. Not measured: the insert path (the
+stream does not write the map tables, which are a snapshot), merges under live load, and the
+100k-pump scale.
 
 ### 4. Worth knowing: the `JSON` type
 
@@ -242,9 +301,12 @@ bytes read per path and more insert-time parsing. With 1,800 possible paths rais
 **Wide table for the known catalog** (this repo), with `Nullable` columns for the sparse part.
 The core use case combines variables of the same pump-minute, and the wide table does that
 without a pivot. Sparsity narrows the gap: at 10% fill the narrow table is 18% smaller and wins
-single sparse-variable scans. If the long tail grows or becomes open-ended, keep the wide table
-for the core set that is queried often, and move the long tail into a `JSON` column or a narrow
-side table.
+single sparse-variable scans. **The hybrid map table is a close alternative**: core variables
+as columns plus `with_buckets` maps with `Nullable` values. It stores 7% more and reads a sparse
+variable at 1.3–1.4× the wide table's time, but it answers core queries 2–3× faster and needs
+no DDL for new variables. It is the better fit if the long tail grows or becomes open-ended;
+its insert and merge behaviour under live load is not measured yet. A `JSON` column or a narrow
+side table are the other options for the long tail.
 
 ### Measured on the simulated data
 

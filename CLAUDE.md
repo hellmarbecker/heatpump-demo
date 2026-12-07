@@ -68,6 +68,9 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 - **Data:** database `heatpump`, 1,000 pumps, sparse fill 10%, from 2026-12-04 16:56 UTC
   (~4.7 GiB, wide + narrow incl. projection). A `hpgen stream` was running in a terminal on the
   user's Mac; when it stops, restarting within 6 h resumes without a gap, later starts at "now".
+- **Map benchmark tables:** `heatpump.telemetry_map` / `telemetry_map_b` (~1.4 GiB each), a
+  snapshot up to 2026-12-07 19:06 built by `tools/map_table.py [--buckets]`; the stream does not
+  write them. Results are in README section 3; they can be dropped (ask first).
 - **Leftover:** database `heatpump_load` (~8.3 GiB) from the 100k-pump load test. Results are in
   the README; it can be dropped (ask first): `DROP DATABASE heatpump_load`.
 - **ClickStack** is enabled on the service (Cloud console sidebar → *ClickStack*, opens
@@ -86,6 +89,8 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   `lightweight_mutation_projection_mode = 'rebuild'` because `derive-narrow` redoes a partial hour
   with a lightweight DELETE.
 - `ts` carries seconds (reports are jittered); use `toStartOfMinute(ts)` when counting minutes.
+- Map tables: values must be `Nullable` and sparse reads written as `m['key']` (NULL when
+  missing); `mapContains` reads all keys, and on `with_buckets` it is slower than on `basic`.
 - `pumps` is a ReplacingMergeTree; use `FINAL` where duplicates would matter.
 - Narrow queries that combine variables of one pump-minute need the pivot in
   `dashboard/src/source.ts` (anyIf per variable, GROUP BY pump_id, ts). That GROUP BY is the
@@ -137,4 +142,4 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 
 ## Ideas not done yet
 
-- The Map-attributes schema option is described in the README but not benchmarked.
+- Map tables under live load: insert path in `hpgen stream`, merges, 100k-pump scale.
