@@ -44,7 +44,7 @@ uv run hpgen stream --speedup 60       # one simulated hour per real minute
 ClickHouse) if that data is less than 6 hours old; otherwise it starts at "now".
 
 **Full scale:** `hpgen init --pumps 100000 --drop`. One tick (100k rows × 1,802 columns)
-generates in ~1.5 s, so live mode keeps up with real time.
+generates in ~1.7–2.1 s, so live mode keeps up with real time (see [Load test](#load-test-100k-pumps)).
 The simulator holds ~0.6 GB of state per 100k pumps. For long backfills at full scale, run
 several `backfill` processes on disjoint `--start/--end` windows.
 
@@ -63,7 +63,8 @@ The demo always uses its own `heatpump` database (`CLICKHOUSE_DATABASE` is ignor
 Inserts are sent as Arrow streams sorted by `(pump_id, ts)` with zstd-compressed buffers,
 which is ~300 bytes per pump-minute on the wire at 10% fill (~460 bytes as narrow rows).
 1,000 pumps need ~0.3 MB per minute live, a 2-day backfill is ~0.9 GB (6.5 min to a dedicated
-Cloud service), and streaming 100k pumps live needs ~0.5 MB/s upstream.
+Cloud service). Streaming 100k pumps live needs ~0.7 MB/s upstream for wide only, ~1.9 MB/s
+for wide + narrow (measured: 43 + 69 MB per minute).
 Real environment variables override `.env`, and `CH_HOST` / `CH_PORT` / `CH_USER` /
 `CH_PASSWORD` / `CH_SECURE` are short aliases. Without a `.env`, everything targets the local
 docker-compose server. The Vite proxy injects the credentials on the server side and forces
@@ -246,7 +247,8 @@ side table.
 2 days × 1,000 pumps = 2.88 M rows at 10% fill: **883 MB compressed / 22 GB raw (25×),
 ~320 bytes per pump-minute** (the earlier dense run was 1.6 KB). By group: 38 core columns
 66 MB (4.8×), 288 generic states 36 MB (43×), 1,474 generic measurements 741 MB (27×). At 100k
-pumps that extrapolates to ~45 GB/day. The generic sensor channels carry synthetic random noise,
+pumps that extrapolates to ~45 GB/day; the 1-hour load test measured ~57 GiB/day before merges
+had finished. The generic sensor channels carry synthetic random noise,
 so real data with sample-and-hold registers would compress better. Codec choice (measured on
 the dense data): on quantised floats `Delta + ZSTD` beat `Gorilla` (3.6× vs 2.1×) and plain
 ZSTD (3.0×). A typical explorer query over 24 h (3 of 1,802 columns) runs in ~50 ms and reads
@@ -441,6 +443,57 @@ stats from the server's per-query summary):
 
 With the projection, narrow on disk is 2.3× the wide table (3.07 vs 1.35 GB for the same
 pump-minutes), which undoes the storage advantage sparsity gave it.
+
+## Load test: 100k pumps
+
+One hour of live streaming at full scale (Dec 7, 11:42–12:42 UTC) on the dedicated 2 × 16 GB
+service, into a separate `heatpump_load` database with the same schema (incl. the `by_pump`
+projection) and `hpgen init --pumps 100000`. Both tables were written every minute
+(`--schema both`). The 1,000-pump demo stream kept running alongside (~1% of the service). All 60
+minutes arrived: 100,000 wide rows and ~16.2 M narrow rows per minute, no errors or retries.
+
+| | Measured |
+|---|---|
+| CPU, both replicas | 0.4–1.5 cores per 10 min, ~1 core on average (of 8) |
+| Memory | at most 4.5 / 4.0 GiB per replica (of 16) |
+| Insert, server CPU | wide 0.2 s per 100k rows, narrow 0.3 s per 16.2 M rows |
+| Insert, wall time | wide 13.6 s, narrow 18.8 s per minute, almost all of it waiting on the upload |
+| Merges, wide | 10 merges, 1,451 CPU-s (~0.4 core), peak 47 MiB (all vertical), 3.9 GiB written |
+| Merges, narrow + projection | 9 merges, 612 CPU-s (~0.17 core), peak 283 MiB, 8.0 GiB written |
+| Storage after 1 h | wide 2.4 GiB (8 parts, level ≤ 2); narrow 6.5 GiB, of which `by_pump` 2.9 GiB |
+
+The generator took 1.7–2.1 s per tick, and each minute's inserts took ~32 s of the 60 because
+one laptop uploaded 112 MB per minute at 3–4 MB/s. The service itself was not the bottleneck.
+Real devices arriving over many connections would not hit that limit. Merges cost wide less than
+the earlier extrapolation (0.6–1 core), but they had only reached level 2 after an hour. They will
+grow as parts approach day-sized merges (the longest so far took 247 s).
+
+Queries over the hour of 100k-pump data, three warm runs during ingest (stats from the server's
+per-query summary):
+
+| Scenario | Wide | Narrow |
+|---|---|---|
+| State filter + measurement (core) | 119–180 ms, 6.0 M rows, 54 MB, 205 MB mem | 587–611 ms, 18.4 M rows, 313 MB, 642 MB mem |
+| One pump, 8 variables | 45–46 ms, 10 k rows, 84 MB mem | **19–20 ms**, 98 k rows, 58 MB mem (`by_pump`) |
+| Fleet KPI by firmware (join) | 185–192 ms, 6.1 M rows, 214 MB mem | 414–433 ms, 12.4 M rows, 439 MB mem |
+| Sparse measurement + state filter | 82–84 ms, 6.0 M rows, 192 MB mem | 198–239 ms, 6.6 M rows, 338 MB mem |
+| One sparse variable | 64–68 ms, 6.0 M rows, 135 MB mem | **17–18 ms**, 426 k rows, 46 MB mem |
+| One core variable | 65–67 ms, 6.0 M rows, 136 MB mem | 55–58 ms, 6.1 M rows, 55 MB mem |
+
+**Is 2 × 16 GB right for 100k pumps?**
+
+- **Wide only: yes, with headroom.** Ingest and merges use ~1 of 8 cores and under a third of the
+  memory. A 24 h fleet query reads ~144 M rows; projected linearly, 3–4 s at roughly constant
+  memory (it aggregates into 15-minute buckets). If dashboards mostly look at recent hours,
+  2 × 8 GB would likely do.
+- **Narrow: not for 24 h fleet queries.** Ingest is fine, but the pivot's memory grows with
+  pumps × minutes in the window: 642 MB for 1 h projects to ~15 GB for 24 h, more than one
+  16 GiB replica can give a query.
+- **Storage is the larger cost:** ~57 GiB/day for wide before merges finish (~10 TB at the
+  180-day TTL), ~155 GiB/day for narrow with the projection.
+
+Caveats: one hour, so merges had not reached steady state; the 24 h figures are linear
+projections, not measurements.
 
 ## Dashboard
 
