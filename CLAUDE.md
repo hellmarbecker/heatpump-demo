@@ -72,7 +72,7 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   within 6 h resumes without a gap, later starts at "now". `telemetry` and `telemetry_narrow` end
   at 09:55 UTC and are kept for comparison. Both dashboards read map_b by default. Since 2026-12-08
   ~15:00 UTC, map_b holds its own history: it was truncated and regenerated with the ground-source
-  model (`hpgen backfill --schema map --start 2026-12-04T16:56:00`), so its values no longer match wide
+  model (again ~21:50 UTC, for the brine keys) (`hpgen backfill --schema map --start 2026-12-04T16:56:00`), so its values no longer match wide
   or narrow, and `bench_schemas.py` reports `results match: False` for it. Wide and narrow still
   simulate every pump as an air pump.
 - **Map benchmark table:** `heatpump.telemetry_map` (basic serialization, ~1.4 GiB), a snapshot
@@ -106,6 +106,11 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   stable: new models go at the end of `MODELS` with weight 0, and ground pumps are picked from their own
   rng stream, so air pumps keep their model and their sparse registers (`report_probabilities`
   draws the original 6 model columns first).
+- Source variables (`Variable.source = "ground"`: `t_brine_in`, `t_brine_out`) are reported every
+  minute by ground pumps only, so they are map keys only on ground rows. They took the last two
+  generic slots (`GENERIC_DRAWS` keeps the generic draws at 1,762). `heatpump.variables` was updated
+  by deleting the two old rows and inserting the new ones. The frozen wide/narrow tables still have
+  the old two and no brine columns, so `schema/ddl.sql` no longer matches the live `telemetry` there.
 - Narrow queries that combine variables of one pump-minute need the pivot in
   `dashboard/src/source.ts` (anyIf per variable, GROUP BY pump_id, ts). That GROUP BY is the
   narrow schema's inherent cost.

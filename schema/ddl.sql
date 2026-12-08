@@ -1835,8 +1835,8 @@ CREATE TABLE IF NOT EXISTS heatpump.telemetry
     m_inverter_1469 Nullable(Float32) COMMENT 'Generic inverter measurement 1469 [bar]' CODEC(Delta, ZSTD(1)),
     m_electrical_1470 Nullable(Float32) COMMENT 'Generic electrical measurement 1470 [%]' CODEC(Delta, ZSTD(1)),
     m_controller_1471 Nullable(Float32) COMMENT 'Generic controller measurement 1471 [Hz]' CODEC(Delta, ZSTD(1)),
-    m_sensor_1472 Nullable(Float32) COMMENT 'Generic sensor measurement 1472' CODEC(Delta, ZSTD(1)),
-    m_safety_1473 Nullable(Float32) COMMENT 'Generic safety measurement 1473 [kW]' CODEC(Delta, ZSTD(1))
+    t_brine_in Nullable(Float32) COMMENT 'Brine temperature from the borehole (ground source only) [°C]' CODEC(Delta, ZSTD(1)),
+    t_brine_out Nullable(Float32) COMMENT 'Brine temperature back to the borehole (ground source only) [°C]' CODEC(Delta, ZSTD(1))
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)

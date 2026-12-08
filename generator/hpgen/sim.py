@@ -28,7 +28,8 @@ import math
 import numpy as np
 import pyarrow as pa
 
-from .catalog import CATALOG, CORE_MEASUREMENTS, CORE_STATES, GENERIC_MEASUREMENTS, GENERIC_STATES
+from .catalog import (CATALOG, CORE_MEASUREMENTS, CORE_STATES, GENERIC_DRAWS, GENERIC_MEASUREMENTS,
+                      GENERIC_STATES, SOURCE_MEASUREMENTS)
 from .fleet import COUNTRIES, FIRMWARES, MODELS, N_AIR_MODELS, Fleet
 
 F32 = np.float32
@@ -51,8 +52,8 @@ def report_probabilities(fill: float, n_models: int, seed: int = 7) -> np.ndarra
     """
     if not 0 < fill <= 1:
         raise ValueError("fill must be in (0, 1]")
-    n_generic = len(GENERIC_STATES) + len(GENERIC_MEASUREMENTS)
-    n_core = len(CATALOG) - n_generic
+    n_generic = GENERIC_DRAWS  # drawn for all generic slots; the rows of the slots in use are returned
+    n_core = len(CORE_STATES) + len(CORE_MEASUREMENTS)
     g = float(np.clip((fill * len(CATALOG) - n_core) / n_generic, 0, 1))  # needed share of generics
     rng = np.random.default_rng(seed)
     applicable_share = min(1.0, 2 * g)
@@ -63,7 +64,7 @@ def report_probabilities(fill: float, n_models: int, seed: int = 7) -> np.ndarra
     rate = 2 * m * u if m <= 0.5 else (2 * m - 1) + (2 - 2 * m) * u  # uniform with mean m, within [0, 1]
     if n_models > n_base:  # models added later draw after the original ones, which stay as they were
         applicable = np.hstack([applicable, rng.random((n_generic, n_models - n_base)) < applicable_share])
-    return (applicable * rate[:, None]).astype(F32)
+    return (applicable * rate[:, None]).astype(F32)[:len(GENERIC_STATES) + len(GENERIC_MEASUREMENTS)]
 
 
 def _q(x: np.ndarray, res: float) -> np.ndarray:
@@ -125,7 +126,8 @@ class Simulator:
         mean_fill = fill if fill >= 1 else fill * FILL_MEAN
         self.report_p = report_probabilities(mean_fill, len(MODELS))
         n_core = len(CORE_STATES) + len(CORE_MEASUREMENTS)
-        self.max_generic = max(int(fill * len(CATALOG)) - n_core, 0)  # hard cap per row
+        # hard cap per row; a ground pump's brine temperatures count against it
+        self.max_generic = np.maximum(int(fill * len(CATALOG)) - n_core - len(SOURCE_MEASUREMENTS) * fleet.ground, 0)
         self.names = ["pump_id", "ts", *[v.name for v in CATALOG]]
 
     # ------------------------------------------------------------------ core
@@ -274,6 +276,9 @@ class Simulator:
         self.comp_prev = comp
         self._comp_load = np.where(comp, load, 0).astype(F32)[None, :]
         self._t_out = t_out[None, :]
+        # brine back to the borehole is colder by the heat extracted (~3 K at full load), warmer in cooling
+        dt_brine = np.where(comp & (op_mode != 3), 3 * load, np.where(comp, -2 * load, 0)) + N(0.05)
+        self._brine = {"t_brine_in": _q(t_brine, 0.1), "t_brine_out": _q(t_brine - dt_brine, 0.1)}
 
         u8 = lambda x: np.asarray(x).astype(np.uint8)  # noqa: E731
         out = {
@@ -374,4 +379,5 @@ class Simulator:
         arrays += [pa.array(core[v.name]) for v in CORE_MEASUREMENTS]
         arrays += [pa.array(gs[i], mask=missing[i]) for i in range(ns)]
         arrays += [pa.array(gm[i], mask=missing[ns + i]) for i in range(gm.shape[0])]
+        arrays += [pa.array(self._brine[v.name], mask=~self.f.ground) for v in SOURCE_MEASUREMENTS]
         return pa.Table.from_arrays(arrays, names=self.names)

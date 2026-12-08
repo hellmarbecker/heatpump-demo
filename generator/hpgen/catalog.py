@@ -3,7 +3,8 @@
 The first few dozen variables are "core" variables with physically plausible
 behaviour (see sim.py). The rest are generic per-subsystem states and
 measurements, which is what a real controller's long tail of registers looks
-like. Only the core variables are in every report; a generic one is only
+like. A few named "source" variables are only reported by pumps with that heat source (the
+brine temperatures of ground-source pumps): sparse, but not random. Only the core variables are in every report; a generic one is only
 present when the pump's model has it and it was sent that minute (see sim.py,
 `fill`), so most of a row is NULL. The catalog is deterministic, so DDL, generator and dashboard always agree.
 """
@@ -33,6 +34,7 @@ class Variable:
     description: str = ""
     labels: dict[int, str] = field(default_factory=dict)
     core: bool = False
+    source: str = ""  # reported every minute, but only by pumps with this heat source (fleet.MODELS)
     # generic-variable simulation parameters
     cardinality: int = 2
     flip_prob: float = 0.0
@@ -119,7 +121,19 @@ def _core_measurements() -> list[Variable]:
     ]
 
 
+def _source_measurements() -> list[Variable]:
+    m = lambda n, unit, d: Variable(n, "measurement", "Float32", "brine", unit, d, source="ground")  # noqa: E731
+    return [
+        m("t_brine_in", "°C", "Brine temperature from the borehole (ground source only)"),
+        m("t_brine_out", "°C", "Brine temperature back to the borehole (ground source only)"),
+    ]
+
+
 GENERIC_UNITS = ["°C", "bar", "%", "V", "A", "Hz", "rpm", "kW", "l/min", ""]
+# The generic variables are drawn as if there were this many, and the source variables take the
+# last slots (they replaced m_sensor_1472 and m_safety_1473), so every other generic variable keeps
+# its name, parameters and report rate.
+GENERIC_DRAWS = TOTAL_VARIABLES - len(_core_states()) - len(_core_measurements())
 
 
 def build_catalog(seed: int = 42) -> list[Variable]:
@@ -139,7 +153,8 @@ def build_catalog(seed: int = 42) -> list[Variable]:
             follows_compressor=bool(rng.random() < 0.2) and card == 2,
         ))
 
-    n_generic_m = TOTAL_VARIABLES - len(variables)
+    source_m = _source_measurements()
+    n_generic_m = TOTAL_VARIABLES - len(variables) - len(source_m)
     for i in range(n_generic_m):
         sub = SUBSYSTEMS[i % len(SUBSYSTEMS)]
         unit = str(rng.choice(GENERIC_UNITS))
@@ -155,6 +170,7 @@ def build_catalog(seed: int = 42) -> list[Variable]:
             resolution=float(rng.choice([0.01, 0.1, 0.1, 1.0])),
         ))
 
+    variables += source_m
     assert len(variables) == TOTAL_VARIABLES
     assert sum(v.kind == "state" for v in variables) == TOTAL_STATES
     return variables
@@ -163,5 +179,6 @@ def build_catalog(seed: int = 42) -> list[Variable]:
 CATALOG = build_catalog()
 CORE_STATES = [v for v in CATALOG if v.core and v.kind == "state"]
 CORE_MEASUREMENTS = [v for v in CATALOG if v.core and v.kind != "state"]
-GENERIC_STATES = [v for v in CATALOG if not v.core and v.kind == "state"]
-GENERIC_MEASUREMENTS = [v for v in CATALOG if not v.core and v.kind == "measurement"]
+GENERIC_STATES = [v for v in CATALOG if not v.core and not v.source and v.kind == "state"]
+GENERIC_MEASUREMENTS = [v for v in CATALOG if not v.core and not v.source and v.kind == "measurement"]
+SOURCE_MEASUREMENTS = [v for v in CATALOG if v.source]

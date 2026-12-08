@@ -102,12 +102,20 @@ not the outdoor air. The brine runs at the ground temperature (annual mean + 1 K
 seasonal swing about six weeks behind the air), minus up to ~4 K of borehole drawdown while the
 compressor runs. These pumps have no outdoor fan (`fan_speed` = 0), never defrost, don't switch
 on the backup heater in a cold spell, and cool into the ground. `t_outdoor` is still reported
-because it drives the heating curve. On a December day in the simulation, compressors running:
+because it drives the heating curve. Ground pumps also report `t_brine_in` (from the borehole) and
+`t_brine_out` (back to it, ~3 K colder at full load) every minute. Air pumps never report them, so
+these two are sparse in a different way from the generic registers. They follow the heat source,
+not chance: in the map table they are `measurements` keys that only ground-source rows carry, and
+they read as NULL for air pumps. To keep the catalog at 1,800 variables, they took the last two
+generic slots (`m_sensor_1472`, `m_safety_1473`). Every other generic variable keeps its name,
+parameters and report rate. On a December day in the simulation, compressors running:
 evaporator −7.6 °C (air) vs. 1.8 °C (ground), COP 2.7 vs. 3.2, defrost 5% vs. 0% of run time.
 `telemetry_map_b` was regenerated with this model on 2026-12-08 (`hpgen backfill --schema map
---start 2026-12-04T16:56:00`), so its whole history has the ground-source pumps. `telemetry`
-and `telemetry_narrow` are older: they still simulate every pump as an air pump, and the 199
-pumps that are BW models today were AW models there.
+--start 2026-12-04T16:56:00`), so its whole history has the ground-source pumps and the brine
+keys. `telemetry` and `telemetry_narrow` are older: they still simulate every pump as an air
+pump, and the 199 pumps that are BW models today were AW models there. They also still have
+`m_sensor_1472` / `m_safety_1473` and no brine columns, unlike `schema/ddl.sql`, which is
+generated from the current catalog.
 
 **Sparsity.** The 38 core variables are in every report. A generic variable is only present if
 the pump's model has that register (a fixed subset per model) and it was sent that minute (each
