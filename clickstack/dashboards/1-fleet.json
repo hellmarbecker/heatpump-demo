@@ -3,7 +3,7 @@
   "name": "Heat pumps · Fleet overview",
   "tiles": [
     {
-      "id": "6c74ada6edca4b8790ab73",
+      "id": "2177ae427db94460808718",
       "x": 0,
       "y": 0,
       "w": 5,
@@ -20,7 +20,7 @@
       }
     },
     {
-      "id": "5123be975454422a9998ac",
+      "id": "4086447e1347475dbd39db",
       "x": 5,
       "y": 0,
       "w": 5,
@@ -37,7 +37,7 @@
       }
     },
     {
-      "id": "edf8db1bdcd1479cb1cf16",
+      "id": "ac2fa24954814226951c7a",
       "x": 10,
       "y": 0,
       "w": 5,
@@ -54,7 +54,7 @@
       }
     },
     {
-      "id": "8cf5499e18a14f6ab4e933",
+      "id": "cac13539fbdb4e9db9745c",
       "x": 15,
       "y": 0,
       "w": 5,
@@ -71,7 +71,7 @@
       }
     },
     {
-      "id": "820656aa7ba44574a7ecbe",
+      "id": "2c4cdb959a874a8dbd5c65",
       "x": 20,
       "y": 0,
       "w": 4,
@@ -88,7 +88,7 @@
       }
     },
     {
-      "id": "b2258b2af6c04682978dc0",
+      "id": "def8a1ed21184e52b5f4b8",
       "x": 0,
       "y": 5,
       "w": 24,
@@ -106,7 +106,7 @@
       }
     },
     {
-      "id": "b97ce834aa4d48b6aca982",
+      "id": "af113ffea9c7480dbf428a",
       "x": 0,
       "y": 16,
       "w": 12,
@@ -116,7 +116,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "WITH coalesce($metric, 'Defrost share of run time (%)') AS m,\n     coalesce($dim, 'firmware') AS d\nSELECT multiIf(d = 'model', p.model, d = 'country', p.country, p.firmware) AS grp,\n       round(multiIf(m = 'Heating COP', avgIf(t.cop, t.op_mode = 1 AND t.defrost_active = 0), m = 'Time in alarm (%)', 100 * avg(t.alarm_active), m = 'Low-side pressure while running (bar)', avgIf(t.p_low, t.compressor_on = 1), 100 * sumIf(t.defrost_active, t.compressor_on = 1) / countIf(t.compressor_on = 1)), 3) AS v\nFROM heatpump.telemetry_map_b AS t\nINNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id\nWHERE $__timeFilter(t.ts)\nGROUP BY grp ORDER BY grp",
+        "sqlTemplate": "WITH coalesce($metric, 'Defrost share of run time (%)') AS m,\n     coalesce($dim, 'firmware') AS d\nSELECT multiIf(d = 'model', p.model, d = 'country', p.country, d = 'source', p.source, p.firmware) AS grp,\n       round(multiIf(m = 'Heating COP', avgIf(t.cop, t.op_mode = 1 AND t.defrost_active = 0), m = 'Time in alarm (%)', 100 * avg(t.alarm_active), m = 'Low-side pressure while running (bar)', avgIf(t.p_low, t.compressor_on = 1), 100 * sumIf(t.defrost_active, t.compressor_on = 1) / countIf(t.compressor_on = 1)), 3) AS v\nFROM heatpump.telemetry_map_b AS t\nINNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id\nWHERE $__timeFilter(t.ts)\nGROUP BY grp ORDER BY grp",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Fleet KPI by pump attribute",
@@ -124,7 +124,7 @@
       }
     },
     {
-      "id": "5392e1cb33794a6b95240d",
+      "id": "15db61aeaa1d44b6bf5312",
       "x": 12,
       "y": 16,
       "w": 12,
@@ -159,7 +159,7 @@
   ],
   "filters": [
     {
-      "id": "e7a25238-8590-4ddd-93cf-18c4fef228ad",
+      "id": "70948bce-5d08-4fb0-9861-30a6ac781e8e",
       "name": "Metric",
       "variableName": "metric",
       "type": "STATIC_LIST",
@@ -174,12 +174,13 @@
       "maxSelections": 1
     },
     {
-      "id": "9819d1a7-6d61-4017-a729-76a4d5f3d496",
+      "id": "8d2a3586-23f1-4384-add3-ecabc383e15c",
       "name": "By",
       "variableName": "dim",
       "type": "STATIC_LIST",
       "options": [
         "firmware",
+        "source",
         "model",
         "country"
       ],

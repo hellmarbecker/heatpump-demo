@@ -70,8 +70,11 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 - **Live table is `telemetry_map_b`** (since 2026-12-08 09:55 UTC): `hpgen stream --schema map`
   runs in a terminal on the user's Mac and writes only that table; when it stops, restarting
   within 6 h resumes without a gap, later starts at "now". `telemetry` and `telemetry_narrow` end
-  at 09:55 UTC and are kept for comparison; map_b holds the same history (copied from wide with
-  `tools/map_table.py --buckets`). Both dashboards read map_b by default.
+  at 09:55 UTC and are kept for comparison. Both dashboards read map_b by default. Since 2026-12-08
+  ~15:00 UTC, map_b holds its own history: it was truncated and regenerated with the ground-source
+  model (`hpgen backfill --schema map --start 2026-12-04T16:56:00`), so its values no longer match wide
+  or narrow, and `bench_schemas.py` reports `results match: False` for it. Wide and narrow still
+  simulate every pump as an air pump.
 - **Map benchmark table:** `heatpump.telemetry_map` (basic serialization, ~1.4 GiB), a snapshot
   up to 2026-12-07 19:06; results in README section 3; it can be dropped (ask first).
 - **Leftover:** database `heatpump_load` (~8.3 GiB) from the 100k-pump load test. Results are in
@@ -96,7 +99,13 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 - `ts` carries seconds (reports are jittered); use `toStartOfMinute(ts)` when counting minutes.
 - Map tables: values must be `Nullable` and sparse reads written as `m['key']` (NULL when
   missing); `mapContains` reads all keys, and on `with_buckets` it is slower than on `basic`.
-- `pumps` is a ReplacingMergeTree; use `FINAL` where duplicates would matter.
+- `pumps` is a ReplacingMergeTree; use `FINAL` where duplicates would matter. After re-inserting
+  pump rows, `OPTIMIZE TABLE heatpump.pumps FINAL` (on Cloud it may take a second try) to drop the old ones.
+- `pumps.source` (air / ground) was added 2026-12-08 with `ALTER TABLE … ADD COLUMN` and the rows were
+  re-inserted. The fleet draws are
+  stable: new models go at the end of `MODELS` with weight 0, and ground pumps are picked from their own
+  rng stream, so air pumps keep their model and their sparse registers (`report_probabilities`
+  draws the original 6 model columns first).
 - Narrow queries that combine variables of one pump-minute need the pivot in
   `dashboard/src/source.ts` (anyIf per variable, GROUP BY pump_id, ts). That GROUP BY is the
   narrow schema's inherent cost.

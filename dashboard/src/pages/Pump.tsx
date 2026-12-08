@@ -23,8 +23,8 @@ export function Pump({ meta, schema, pumpId, onChangePump }: { meta: Meta; schem
   const p = { ...rangeParams(meta, range), pump: pumpId }
   const pSeries = { ...p }, pCounters = { ...p }
 
-  const info = useQuery<{ serial: string; model: string; rated_kw: number; firmware: string; country: string; install_date: string }>(
-    `SELECT serial, model, rated_kw, firmware, country, install_date FROM heatpump.pumps FINAL WHERE pump_id = {pump:UInt32}`, p)
+  const info = useQuery<{ serial: string; model: string; rated_kw: number; source: string; firmware: string; country: string; install_date: string }>(
+    `SELECT serial, model, rated_kw, source, firmware, country, install_date FROM heatpump.pumps FINAL WHERE pump_id = {pump:UInt32}`, p)
 
   const series = useQuery<Record<string, number>>(
     `SELECT toUnixTimestamp(toStartOfInterval(ts, toIntervalSecond({bucket:UInt32}))) AS t,
@@ -61,7 +61,7 @@ WHERE ${PUMP_TIME}`, pCounters)
       </div>
       {i ? (
         <div className="tiles">
-          <div className="card tile"><div className="value">#{pumpId}</div><div className="label">{i.serial} · {i.model} ({i.rated_kw} kW)</div></div>
+          <div className="card tile"><div className="value">#{pumpId}</div><div className="label">{i.serial} · {i.model} ({i.rated_kw} kW, {i.source} source)</div></div>
           <div className="card tile"><div className="value">{i.firmware}</div><div className="label">Firmware · {i.country} · installed {i.install_date}</div></div>
           <div className="card tile"><div className="value">{c ? fmtNum(c.energy_kwh, 1) : '–'} kWh</div><div className="label">Electricity in range</div></div>
           <div className="card tile"><div className="value">{c && c.energy_kwh ? fmtNum(c.heat_kwh / c.energy_kwh, 2) : '–'}</div><div className="label">Seasonal performance (heat ÷ electricity)</div></div>

@@ -57,6 +57,7 @@ export function PumpPicker({ meta, value, onChange }: {
       )}
       {value.mode === 'attrs' && (
         <>
+          <Multi label="Source" options={meta.sources} value={value.sources} onChange={(sources) => onChange({ ...value, sources })} />
           <Multi label="Model" options={meta.models} value={value.models} onChange={(models) => onChange({ ...value, models })} />
           <Multi label="Firmware" options={meta.firmwares} value={value.firmwares} onChange={(firmwares) => onChange({ ...value, firmwares })} />
           <Multi label="Country" options={meta.countries} value={value.countries} onChange={(countries) => onChange({ ...value, countries })} />

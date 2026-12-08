@@ -3,7 +3,7 @@
   "name": "Heat pumps · State × measurement explorer",
   "tiles": [
     {
-      "id": "82e3f92e2c8b406c8beb90",
+      "id": "bee2d1a765f3434ab51177",
       "x": 0,
       "y": 0,
       "w": 24,
@@ -13,7 +13,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT $__timeInterval(n.ts) AS t, mv AS measurement, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\nWHERE n.value IS NOT NULL\nGROUP BY t, measurement ORDER BY t",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT $__timeInterval(n.ts) AS t, mv AS measurement, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(source, $source) AND $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\nWHERE n.value IS NOT NULL\nGROUP BY t, measurement ORDER BY t",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Measurement over time",
@@ -21,7 +21,7 @@
       }
     },
     {
-      "id": "2328ffa412ef4f86b155b5",
+      "id": "c3432f1a1fea4dd590c64e",
       "x": 0,
       "y": 11,
       "w": 8,
@@ -31,7 +31,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag, coalesce($group_by, 'op_mode') AS g\nSELECT multiIf(g = 'model', p.model, g = 'firmware', p.firmware, g = 'country', p.country, g = 'compressor_on', n.compressor_label, g = 'defrost_active', n.defrost_label, g = 'alarm_active', n.alarm_label, g = 'error_code', n.error_label, n.op_mode_label) AS grp, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\nINNER JOIN heatpump.pumps AS p ON p.pump_id = n.pump_id\nWHERE n.value IS NOT NULL\nGROUP BY grp ORDER BY grp",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag, coalesce($group_by, 'op_mode') AS g\nSELECT multiIf(g = 'source', p.source, g = 'model', p.model, g = 'firmware', p.firmware, g = 'country', p.country, g = 'compressor_on', n.compressor_label, g = 'defrost_active', n.defrost_label, g = 'alarm_active', n.alarm_label, g = 'error_code', n.error_label, n.op_mode_label) AS grp, round(multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)), 3) AS v\nFROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(source, $source) AND $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\nINNER JOIN heatpump.pumps AS p ON p.pump_id = n.pump_id\nWHERE n.value IS NOT NULL\nGROUP BY grp ORDER BY grp",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Measurement by group",
@@ -39,7 +39,7 @@
       }
     },
     {
-      "id": "255dfe49d4364574aec50b",
+      "id": "d22c8726ef344a8d8191b2",
       "x": 8,
       "y": 11,
       "w": 8,
@@ -49,7 +49,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\n  WHERE n.value IS NOT NULL\n  GROUP BY n.pump_id\n  ORDER BY v ASC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v ASC",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(source, $source) AND $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\n  WHERE n.value IS NOT NULL\n  GROUP BY n.pump_id\n  ORDER BY v ASC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v ASC",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Lowest 15 pumps",
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": "fe27cce2917648b895dec8",
+      "id": "b653d19e77f74b6d9e9a3c",
       "x": 16,
       "y": 11,
       "w": 8,
@@ -82,7 +82,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\n  WHERE n.value IS NOT NULL\n  GROUP BY n.pump_id\n  ORDER BY v DESC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v DESC",
+        "sqlTemplate": "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag\nSELECT x.pump_id AS Pump, p.model AS Model, p.firmware AS Firmware, p.country AS Country,\n       round(x.v, 2) AS Value, x.samples AS Samples\nFROM (\n  SELECT n.pump_id AS pump_id, multiIf(ag = 'Minimum', min(n.value), ag = 'Maximum', max(n.value), ag = '95th percentile', quantile(0.95)(n.value), ag = 'Sum', sum(n.value), avg(n.value)) AS v, count() AS samples\n  FROM (\n  WITH coalesce($measure, 'cop') AS mv\n  SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,\n         multiIf(mv = 't_outdoor', toFloat64(t_outdoor), mv = 't_flow', toFloat64(t_flow), mv = 't_return', toFloat64(t_return), mv = 't_flow_setpoint', toFloat64(t_flow_setpoint), mv = 't_dhw', toFloat64(t_dhw), mv = 't_room', toFloat64(t_room), mv = 't_suction', toFloat64(t_suction), mv = 't_discharge', toFloat64(t_discharge), mv = 't_evaporator', toFloat64(t_evaporator), mv = 'p_high', toFloat64(p_high), mv = 'p_low', toFloat64(p_low), mv = 'compressor_freq', toFloat64(compressor_freq), mv = 'fan_speed', toFloat64(fan_speed), mv = 'flow_rate', toFloat64(flow_rate), mv = 'eev_position', toFloat64(eev_position), mv = 'inverter_temp', toFloat64(inverter_temp), mv = 'supply_voltage', toFloat64(supply_voltage), mv = 'current', toFloat64(current), mv = 'power_in', toFloat64(power_in), mv = 'heat_out', toFloat64(heat_out), mv = 'cop', toFloat64(cop), mv = 'energy_in_wh', toFloat64(energy_in_wh), mv = 'heat_out_wh', toFloat64(heat_out_wh), mv = 'compressor_starts', toFloat64(compressor_starts), mv = 'compressor_run_min', toFloat64(compressor_run_min), mv = 'defrost_count', toFloat64(defrost_count), toFloat64(measurements[mv])) AS value,\n         transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS op_mode_label,\n         if(compressor_on = 1, 'on', 'off') AS compressor_label,\n         if(defrost_active = 1, 'on', 'off') AS defrost_label,\n         if(alarm_active = 1, 'on', 'off') AS alarm_label,\n         transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', 'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown') AS error_label\n  FROM heatpump.telemetry_map_b\n  WHERE $__timeFilter(ts)\n    AND $__filter(op_mode_label, $op_mode)\n    AND $__filter(compressor_label, $compressor_on)\n    AND $__filter(defrost_label, $defrost_active)\n    AND $__filter(alarm_label, $alarm_active)\n    AND $__filter(pump_s, $pump)\n    AND pump_id IN (SELECT pump_id FROM heatpump.pumps\n                    WHERE $__filter(source, $source) AND $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))\n) AS n\n  WHERE n.value IS NOT NULL\n  GROUP BY n.pump_id\n  ORDER BY v DESC LIMIT 15\n) AS x\nLEFT JOIN heatpump.pumps AS p ON p.pump_id = x.pump_id\nORDER BY x.v DESC",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Highest 15 pumps",
@@ -107,7 +107,7 @@
   ],
   "filters": [
     {
-      "id": "6aacdb0a-7ece-4a41-8e26-28fb042c6344",
+      "id": "5f8542f3-db81-464b-90c6-307a954a3f01",
       "name": "Measurement",
       "variableName": "measure",
       "type": "SQL_QUERY",
@@ -118,7 +118,7 @@
       "maxSelections": 1
     },
     {
-      "id": "0e9e53b7-a1b5-4e80-bf42-d157cf03cc83",
+      "id": "f1dac3ba-2ba1-45d5-906f-b70cc414c04c",
       "name": "Aggregation",
       "variableName": "agg",
       "type": "STATIC_LIST",
@@ -134,12 +134,13 @@
       "maxSelections": 1
     },
     {
-      "id": "ad4f7209-9677-4af6-b935-3f67abe8e810",
+      "id": "5fcb0fe0-cfd7-42d8-8c9a-2a1d878e6f3c",
       "name": "Group by",
       "variableName": "group_by",
       "type": "STATIC_LIST",
       "options": [
         "op_mode",
+        "source",
         "model",
         "firmware",
         "country",
@@ -153,7 +154,7 @@
       "maxSelections": 1
     },
     {
-      "id": "aa3124d1-9618-466f-8e63-fa0148b8358e",
+      "id": "0d307c22-b10f-4700-9452-1fc38576946c",
       "name": "op_mode",
       "variableName": "op_mode",
       "type": "STATIC_LIST",
@@ -167,7 +168,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "d5cdab9b-c746-4f0a-b60c-1a341484d046",
+      "id": "f0c3d589-dbe0-49d0-92dd-44b469c417f3",
       "name": "compressor_on",
       "variableName": "compressor_on",
       "type": "STATIC_LIST",
@@ -179,7 +180,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "56900d5b-86a0-411f-80b4-711b18d96e79",
+      "id": "0047ef1d-383e-4814-b4ba-f0e7639d361a",
       "name": "defrost_active",
       "variableName": "defrost_active",
       "type": "STATIC_LIST",
@@ -191,7 +192,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "7e5460c0-64ce-4da5-9cf7-1e4e71cb2386",
+      "id": "68d6f302-c9dc-48c1-900c-b6c5a1db8938",
       "name": "alarm_active",
       "variableName": "alarm_active",
       "type": "STATIC_LIST",
@@ -203,7 +204,19 @@
       "isVariableEnabled": true
     },
     {
-      "id": "81f70e5f-b980-450a-869d-750c0a2c61f6",
+      "id": "08083f92-2b80-4e37-b8c0-2a67044b460f",
+      "name": "Source",
+      "variableName": "source",
+      "type": "STATIC_LIST",
+      "options": [
+        "air",
+        "ground"
+      ],
+      "isBroadcastEnabled": false,
+      "isVariableEnabled": true
+    },
+    {
+      "id": "244efb4b-65ce-4c3f-a90f-233545fda178",
       "name": "Model",
       "variableName": "model",
       "type": "STATIC_LIST",
@@ -212,6 +225,9 @@
         "AW-16 Pro",
         "AW-6",
         "AW-9",
+        "BW-10",
+        "BW-14",
+        "BW-6",
         "HX-12 Hybrid",
         "HX-8 Hybrid"
       ],
@@ -219,7 +235,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "b84406de-0510-4c97-9b38-dbddfb474e6f",
+      "id": "4453d1b1-df2e-4202-a07b-3e9e478da36c",
       "name": "Firmware",
       "variableName": "firmware",
       "type": "STATIC_LIST",
@@ -232,7 +248,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "45bf45d2-e923-45b0-95c1-2f8f7cbde4c1",
+      "id": "bb065870-971b-4beb-af43-eb7623491dea",
       "name": "Country",
       "variableName": "country",
       "type": "STATIC_LIST",
@@ -252,7 +268,7 @@
       "isVariableEnabled": true
     },
     {
-      "id": "7ab8739b-db5a-4961-a8e5-85dd97571345",
+      "id": "cf251c81-4bf8-4d7a-9b66-62162bea562d",
       "name": "Pumps",
       "variableName": "pump",
       "type": "QUERY_EXPRESSION",

@@ -6,9 +6,10 @@ export interface PumpSelection {
   models: string[]
   countries: string[]
   firmwares: string[]
+  sources: string[]
 }
 
-export const ALL_PUMPS: PumpSelection = { mode: 'all', ids: [], models: [], countries: [], firmwares: [] }
+export const ALL_PUMPS: PumpSelection = { mode: 'all', ids: [], models: [], countries: [], firmwares: [], sources: [] }
 
 /** WHERE fragment restricting telemetry to a set of pumps. Adds its params. */
 export function pumpClause(sel: PumpSelection, params: Params): string {
@@ -21,6 +22,7 @@ export function pumpClause(sel: PumpSelection, params: Params): string {
     if (sel.models.length) { params.models = sel.models; conds.push('model IN {models:Array(String)}') }
     if (sel.countries.length) { params.countries = sel.countries; conds.push('country IN {countries:Array(String)}') }
     if (sel.firmwares.length) { params.firmwares = sel.firmwares; conds.push('firmware IN {firmwares:Array(String)}') }
+    if (sel.sources.length) { params.sources = sel.sources; conds.push('source IN {sources:Array(String)}') }
     // pump_id is the first key column of telemetry, so this IN-set prunes granules.
     if (conds.length) return `pump_id IN (SELECT pump_id FROM heatpump.pumps WHERE ${conds.join(' AND ')})`
   }
@@ -49,4 +51,4 @@ export const AGGS = {
 } as const
 export type AggKey = keyof typeof AGGS
 
-export const PUMP_ATTRS = ['model', 'firmware', 'country'] as const
+export const PUMP_ATTRS = ['source', 'model', 'firmware', 'country'] as const

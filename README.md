@@ -51,7 +51,9 @@ ClickHouse) if that data is less than 6 hours old; otherwise it starts at "now".
 `narrow`, `both`, or `map` for the hybrid map table `telemetry_map_b` only (create it first
 with `tools/map_table.py --buckets`, see [Map attributes](#3-map-attributes-otellog-style-hybrid-measured)).
 The demo service streams with `--schema map` since 2026-12-08 09:55 UTC; the wide and narrow
-tables end there and are kept for comparison.
+tables end there and are kept for comparison. Since the ground-source rebuild (2026-12-08),
+`telemetry_map_b` holds its own simulated history rather than a copy of the wide data, so the
+values in the tables no longer agree.
 
 **Full scale:** `hpgen init --pumps 100000 --drop`. One tick (100k rows × 1,802 columns)
 generates in ~1.7–2.1 s, so live mode keeps up with real time (see [Load test](#load-test-100k-pumps)).
@@ -84,13 +86,28 @@ can. For a shared deployment, create a dedicated read-only user and set `CH_USER
 
 ## The simulation
 
-Every pump gets a model (6–16 kW), firmware, country and climate. Each minute:
+Every pump gets a model (6–16 kW), a heat source, firmware, country and climate. Each minute:
 outdoor temperature (season + day/night + weather) → heating demand → an operating-mode state
 machine (standby / heating / DHW / cooling, defrost, backup heater, SG-Ready blocking, night
 silent mode, faults) → compressor frequency, flow/return temperatures, refrigerant pressures,
 power, heat and COP, and monotonic counters (Wh, starts, run minutes). The other ~1,760
 variables are per-subsystem status registers and sensor channels that are coupled to compressor
 load and outdoor temperature.
+
+**Air and ground source.** About 80% of the pumps are air-to-water (models AW-6 … AW-16 Pro and
+the HX hybrids); about 20% are ground-source brine-to-water pumps (BW-6, BW-10, BW-14) on a
+borehole. The share depends on the country, from 55% in Sweden to 5% in Italy, and the hybrids are
+always air. `pumps.source` is `air` or `ground`. A ground-source pump's evaporator sees the brine,
+not the outdoor air. The brine runs at the ground temperature (annual mean + 1 K, with a damped
+seasonal swing about six weeks behind the air), minus up to ~4 K of borehole drawdown while the
+compressor runs. These pumps have no outdoor fan (`fan_speed` = 0), never defrost, don't switch
+on the backup heater in a cold spell, and cool into the ground. `t_outdoor` is still reported
+because it drives the heating curve. On a December day in the simulation, compressors running:
+evaporator −7.6 °C (air) vs. 1.8 °C (ground), COP 2.7 vs. 3.2, defrost 5% vs. 0% of run time.
+`telemetry_map_b` was regenerated with this model on 2026-12-08 (`hpgen backfill --schema map
+--start 2026-12-04T16:56:00`), so its whole history has the ground-source pumps. `telemetry`
+and `telemetry_narrow` are older: they still simulate every pump as an air pump, and the 199
+pumps that are BW models today were AW models there.
 
 **Sparsity.** The 38 core variables are in every report. A generic variable is only present if
 the pump's model has that register (a fixed subset per model) and it was sent that minute (each
@@ -107,6 +124,7 @@ Planted stories to find in the dashboard:
 | ~1% of pumps have a slow refrigerant leak (low `p_low`, low COP) | Explorer → lowest pumps by `cop`; Fleet → *Low-side pressure* |
 | Faults force the compressor off and the backup heater on (COP ≈ 1) | Fleet → *Active alarms* → click a pump |
 | SG-Ready participants are blocked by the utility 17:00–19:00 | Explorer → filter `sg_ready_state = 1` |
+| Ground-source pumps: higher winter COP, no defrost, no fan | Fleet → compare by *source*; Explorer → group by `source` |
 
 ## Schema design: wide vs. narrow vs. map
 
@@ -243,7 +261,11 @@ as `measurements['m_sensor_0008']`; the benchmark rewrites the wide query that w
 **Measured** on the same service, data and method as the
 [narrow benchmark](#narrow-alternative): 1,000 pumps, 10% fill, the six reference queries over
 the 24 h up to the map tables' snapshot (2026-12-06 19:06 to 2026-12-07 19:06 UTC). All results matched the wide
-table's.
+table's. At that time `telemetry_map_b` was a copy of `telemetry` made with `tools/map_table.py
+--buckets`. Since the ground-source rebuild it holds different simulated values, so rerunning
+the benchmark reports `results match: False` for map_b. The timings and bytes read are
+unaffected; for a value check, rebuild it from `telemetry` with `tools/map_table.py --buckets
+--drop`.
 
 | Query (24 h) | Wide | Narrow | Map, basic | Map, with_buckets |
 |---|---|---|---|---|
@@ -334,7 +356,7 @@ ZSTD (3.0×). A typical explorer query over 24 h (3 of 1,802 columns) runs in ~5
 
 ### What else is in the schema
 
-- `pumps`: master data (model, firmware, country, …), used for pump-set filters via
+- `pumps`: master data (model, heat source, firmware, country, …), used for pump-set filters via
   `pump_id IN (SELECT pump_id FROM pumps WHERE …)`, which prunes on the primary key.
 - `variables`: the catalog (kind = state / measurement / counter, unit, value labels). The
   dashboard builds its pickers and labels from it.
@@ -576,7 +598,7 @@ projections, not measurements.
 ## Dashboard
 
 - **Fleet overview:** live KPIs (last 10 minutes), fleet load vs. heat delivered,
-  comparison by model/firmware/country, and active alarms.
+  comparison by source/model/firmware/country, and active alarms.
 - **State × measurement explorer:** the core use case. Pick pumps (all / by attribute /
   by ID), up to 4 state filters, up to 4 measurements (searchable over all 1,500), and an
   aggregation. Then see the time series, a breakdown by a state or pump attribute, and the
@@ -585,7 +607,9 @@ projections, not measurements.
   one pump.
 - **Schemas:** storage of the wide, narrow and map tables, and six reference queries run
   against all three with time, rows/bytes read and peak memory. The window is the last 24 h
-  that all three cover, so it ends where wide and narrow stopped being streamed.
+  that all three cover, so it ends where wide and narrow stopped being streamed. Since the
+  ground-source rebuild the map table holds different simulated values, so the query results
+  differ between the tables; the costs are still comparable.
 - **Schema switch (header):** *Map* (default, the live `telemetry_map_b`), *Wide* or
   *Narrow*. Every panel above then queries that table. In map mode, sparse variables are read
   as `measurements['name']` / `states['name']` (see `dashboard/src/source.ts`). The choice is

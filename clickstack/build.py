@@ -129,7 +129,7 @@ GROUP BY t ORDER BY t""", 0, 5, 24, 11, "Average per pump × pumps reporting, pe
         tile("Fleet KPI by pump attribute", "bar", f"""
 WITH coalesce($metric, 'Defrost share of run time (%)') AS m,
      coalesce($dim, 'firmware') AS d
-SELECT multiIf(d = 'model', p.model, d = 'country', p.country, p.firmware) AS grp,
+SELECT multiIf(d = 'model', p.model, d = 'country', p.country, d = 'source', p.source, p.firmware) AS grp,
        round({multi_if('m', METRICS)}, 3) AS v
 FROM {TABLE} AS t
 INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
@@ -159,7 +159,7 @@ LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes c
     ]
     filters = [
         static("Metric", "metric", list(METRICS)),
-        static("By", "dim", ["firmware", "model", "country"]),
+        static("By", "dim", ["firmware", "source", "model", "country"]),
     ]
     return dashboard("Heat pumps · Fleet overview", tiles, filters)
 
@@ -170,10 +170,11 @@ LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes c
 MEASUREMENTS_SQL = "SELECT name FROM heatpump.variables FINAL WHERE kind = 'measurement' ORDER BY name"
 AGGS = {"Average": "avg(n.value)", "Minimum": "min(n.value)", "Maximum": "max(n.value)",
         "95th percentile": "quantile(0.95)(n.value)", "Sum": "sum(n.value)"}
-GROUPS = {"op_mode": "n.op_mode_label", "model": "p.model", "firmware": "p.firmware", "country": "p.country",
+GROUPS = {"op_mode": "n.op_mode_label", "source": "p.source", "model": "p.model", "firmware": "p.firmware", "country": "p.country",
           "compressor_on": "n.compressor_label", "defrost_active": "n.defrost_label",
           "alarm_active": "n.alarm_label", "error_code": "n.error_label"}
-MODELS = ["AW-12", "AW-16 Pro", "AW-6", "AW-9", "HX-12 Hybrid", "HX-8 Hybrid"]
+MODELS = ["AW-12", "AW-16 Pro", "AW-6", "AW-9", "BW-10", "BW-14", "BW-6", "HX-12 Hybrid", "HX-8 Hybrid"]
+SOURCES = ["air", "ground"]
 FIRMWARES = ["4.2.1", "4.3.0", "5.0.2"]
 COUNTRIES = ["AT", "CH", "DE", "DK", "FR", "IT", "NL", "NO", "PL", "SE"]
 
@@ -200,7 +201,7 @@ FROM (
     AND $__filter(alarm_label, $alarm_active)
     AND $__filter(pump_s, $pump)
     AND pump_id IN (SELECT pump_id FROM heatpump.pumps
-                    WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))
+                    WHERE $__filter(source, $source) AND $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))
 ) AS n"""
 EXPLORER_WITH = "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag"
 EXPLORER_WHERE = "WHERE n.value IS NOT NULL"
@@ -248,6 +249,7 @@ GROUP BY grp ORDER BY grp""", 0, 11, 8, 12, "Grouped by the Group by filter: a p
         static("compressor_on", "compressor_on", ["on", "off"], single=False),
         static("defrost_active", "defrost_active", ["on", "off"], single=False),
         static("alarm_active", "alarm_active", ["on", "off"], single=False),
+        static("Source", "source", SOURCES, single=False),
         static("Model", "model", MODELS, single=False),
         static("Firmware", "firmware", FIRMWARES, single=False),
         static("Country", "country", COUNTRIES, single=False),
@@ -266,7 +268,7 @@ def pump() -> dict:
     series = lambda cols: f"SELECT $__timeInterval(ts) AS t,\n       {cols}\nFROM {TABLE}\nWHERE {PUMP} AND $__timeFilter(ts)\nGROUP BY t ORDER BY t"  # noqa: E731
     tiles = [
         tile("Pump", "table", f"""
-SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, firmware AS Firmware,
+SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, source AS Source, firmware AS Firmware,
        country AS Country, install_date AS Installed
 FROM heatpump.pumps FINAL
 WHERE {PUMP}""", 0, 0, 8, 5, "Pick the pump with the Pump filter (default #1)."),

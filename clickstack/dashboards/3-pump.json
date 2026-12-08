@@ -3,7 +3,7 @@
   "name": "Heat pumps · Pump detail",
   "tiles": [
     {
-      "id": "f770b1ce40ea4c528a7efc",
+      "id": "665de5339e43416cbde3b8",
       "x": 0,
       "y": 0,
       "w": 8,
@@ -13,7 +13,7 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, firmware AS Firmware,\n       country AS Country, install_date AS Installed\nFROM heatpump.pumps FINAL\nWHERE pump_id = toUInt32(ifNull($pump, '1'))",
+        "sqlTemplate": "SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, source AS Source, firmware AS Firmware,\n       country AS Country, install_date AS Installed\nFROM heatpump.pumps FINAL\nWHERE pump_id = toUInt32(ifNull($pump, '1'))",
         "connection": "heatpump-demo",
         "source": "Heat pump telemetry (map)",
         "name": "Pump",
@@ -21,7 +21,7 @@
       }
     },
     {
-      "id": "9fbe58f074bb41b684fa04",
+      "id": "a28c1b14f5084ec796391e",
       "x": 8,
       "y": 0,
       "w": 4,
@@ -38,7 +38,7 @@
       }
     },
     {
-      "id": "35d40425a7f44f1f8263cc",
+      "id": "708eceb0f54b4cc3b430d0",
       "x": 12,
       "y": 0,
       "w": 4,
@@ -55,7 +55,7 @@
       }
     },
     {
-      "id": "9bc1c9bb28cf47a19a995c",
+      "id": "7530569028c54cf3bb6825",
       "x": 16,
       "y": 0,
       "w": 4,
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": "e210d1f66e62438da95f5c",
+      "id": "5ec05cdf8f884764b94d3a",
       "x": 20,
       "y": 0,
       "w": 4,
@@ -89,7 +89,7 @@
       }
     },
     {
-      "id": "239f3adc94874e62839e80",
+      "id": "c0c2ae92031445f1875052",
       "x": 0,
       "y": 5,
       "w": 24,
@@ -106,7 +106,7 @@
       }
     },
     {
-      "id": "36bd49432089441bab6d04",
+      "id": "df4fb30ee3164973934ce0",
       "x": 0,
       "y": 12,
       "w": 12,
@@ -123,7 +123,7 @@
       }
     },
     {
-      "id": "8b6f3ad5aff34164a15e3c",
+      "id": "08057380be044a4294b085",
       "x": 12,
       "y": 12,
       "w": 12,
@@ -140,7 +140,7 @@
       }
     },
     {
-      "id": "8f932b6aae8a47f381e476",
+      "id": "48a69a1170194e038b0487",
       "x": 0,
       "y": 22,
       "w": 12,
@@ -159,7 +159,7 @@
   ],
   "filters": [
     {
-      "id": "a6a8e63a-dd60-4006-a940-5d0935ba8774",
+      "id": "8aa835da-615f-46b5-9300-77d1c89150bb",
       "name": "Pump",
       "variableName": "pump",
       "type": "QUERY_EXPRESSION",

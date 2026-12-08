@@ -10,6 +10,11 @@ Core variables follow a simple but coherent physical model:
   outdoor temperature (season + day + weather) -> heating demand
   -> operating mode / compressor state machine -> frequency, temperatures,
   pressures, power, heat, COP, counters.
+Ground-source pumps (fleet.ground) take their heat from brine instead of outdoor air: the brine
+comes from the ground at a nearly constant, seasonally lagged temperature and cools down while the
+compressor runs (borehole drawdown). They have no outdoor fan and never defrost, need no backup
+heater in a cold spell, and reach a higher COP in winter. t_outdoor is still reported (weather
+compensation); t_evaporator, t_suction and p_low follow the brine.
 A few planted "stories" make the dashboard interesting:
   * ~1% of pumps have a slow refrigerant leak: lower p_low, lower COP
   * firmware 5.0.2 triggers ~2.5x more defrost cycles
@@ -24,7 +29,7 @@ import numpy as np
 import pyarrow as pa
 
 from .catalog import CATALOG, CORE_MEASUREMENTS, CORE_STATES, GENERIC_MEASUREMENTS, GENERIC_STATES
-from .fleet import COUNTRIES, FIRMWARES, Fleet
+from .fleet import COUNTRIES, FIRMWARES, MODELS, N_AIR_MODELS, Fleet
 
 F32 = np.float32
 CHUNK = 128  # generic measurements are computed in chunks of variables to bound memory
@@ -51,10 +56,13 @@ def report_probabilities(fill: float, n_models: int, seed: int = 7) -> np.ndarra
     g = float(np.clip((fill * len(CATALOG) - n_core) / n_generic, 0, 1))  # needed share of generics
     rng = np.random.default_rng(seed)
     applicable_share = min(1.0, 2 * g)
-    applicable = rng.random((n_generic, n_models)) < applicable_share
+    n_base = min(n_models, N_AIR_MODELS)
+    applicable = rng.random((n_generic, n_base)) < applicable_share
     m = g / applicable_share if applicable_share else 0.0  # mean rate among applicable registers
     u = rng.random(n_generic)
     rate = 2 * m * u if m <= 0.5 else (2 * m - 1) + (2 - 2 * m) * u  # uniform with mean m, within [0, 1]
+    if n_models > n_base:  # models added later draw after the original ones, which stay as they were
+        applicable = np.hstack([applicable, rng.random((n_generic, n_models - n_base)) < applicable_share])
     return (applicable * rate[:, None]).astype(F32)
 
 
@@ -82,6 +90,7 @@ class Simulator:
         self.room_drop = np.zeros(P, F32)
         self.t_flow = rng.uniform(25, 40, P).astype(F32)
         self.t_dhw = rng.uniform(44, 54, P).astype(F32)
+        self.drawdown = np.zeros(P, F32)  # ground source: brine cooled by recent extraction, K
         self.fw502 = fleet.firmware_idx == [f[0] for f in FIRMWARES].index("5.0.2")
 
         if counters is None:
@@ -94,7 +103,7 @@ class Simulator:
                 "heat_out_wh": (age_days * kwh_day * 3600).astype(np.uint64),
                 "compressor_starts": (age_days * rng.uniform(5, 20, P)).astype(np.uint32),
                 "compressor_run_min": (age_days * rng.uniform(300, 700, P)).astype(np.uint32),
-                "defrost_count": (age_days * rng.uniform(1, 6, P)).astype(np.uint32),
+                "defrost_count": (age_days * rng.uniform(1, 6, P) * ~fleet.ground).astype(np.uint32),
             }
         self.counters = counters
 
@@ -114,7 +123,7 @@ class Simulator:
         self.gm_ar = np.zeros((len(g), P), F32)
 
         mean_fill = fill if fill >= 1 else fill * FILL_MEAN
-        self.report_p = report_probabilities(mean_fill, int(fleet.model_idx.max()) + 1)
+        self.report_p = report_probabilities(mean_fill, len(MODELS))
         n_core = len(CORE_STATES) + len(CORE_MEASUREMENTS)
         self.max_generic = max(int(fill * len(CATALOG)) - n_core, 0)  # hard cap per row
         self.names = ["pump_id", "ts", *[v.name for v in CATALOG]]
@@ -133,6 +142,14 @@ class Simulator:
         seasonal = f.climate_mean - f.climate_amp * math.cos(2 * math.pi * (doy - 15) / 365.2425)
         diurnal = -4.0 * math.cos(2 * math.pi * (hour - 4) / 24)
         t_out = (seasonal + diurnal + self.weather + self.country_weather[f.country_idx] + N(0.1)).astype(F32)
+
+        # --- heat source: outdoor air, or brine from the borehole (ground temperature: annual mean
+        # + 1 K, a damped seasonal swing ~6 weeks behind the air, minus the drawdown from extraction)
+        g = f.ground
+        t_ground = f.climate_mean + 1 - 0.3 * f.climate_amp * math.cos(2 * math.pi * (doy - 60) / 365.2425)
+        t_brine = (t_ground - self.drawdown + N(0.05)).astype(F32)
+        t_src = np.where(g, t_brine, t_out).astype(F32)  # what the evaporator sees
+        t_amb = np.where(g, 18, t_out)                   # where the unit stands (indoors for ground)
 
         demand = np.clip((16 - t_out) / 26, 0, 1.2).astype(F32)
         cdemand = (np.clip((t_out - 25) / 8, 0, 1) * f.cooling).astype(F32)
@@ -175,14 +192,14 @@ class Simulator:
         comp = op_mode != 0
 
         # --- defrost
-        cand = comp & (op_mode != 3) & (t_out > -8) & (t_out < 6) & (self.defrost_left == 0)
+        cand = comp & ~g & (op_mode != 3) & (t_out > -8) & (t_out < 6) & (self.defrost_left == 0)
         p_def = 0.008 * (1 + 1.5 * self.fw502)
         start_def = cand & (U() < p_def)
         self.defrost_left[start_def] = rng.integers(4, 9, int(start_def.sum()))
         defrost = (self.defrost_left > 0) & comp
         self.defrost_left[self.defrost_left > 0] -= 1
 
-        backup = (heat_on & (t_out < -10)) | (fault & (demand > 0.3))
+        backup = (heat_on & ~g & (t_out < -10)) | (fault & (demand > 0.3))
         circ = comp | backup | ((demand > 0.1) & ~fault)
 
         # --- compressor & hydraulics
@@ -205,19 +222,25 @@ class Simulator:
         flow_rate = np.where(circ & (self.error != 303), 12 + f.rated_kw * 0.6 + N(0.3), 0)
         self.t_dhw = np.clip(self.t_dhw + np.where(op_mode == 2, 0.5, -0.025), 35, 60).astype(F32)
 
-        # --- refrigerant cycle
-        t_evap = np.where(comp, t_out - 7 - 3 * load - 3 * f.degraded, t_out)
-        t_suction = np.where(comp, t_evap + 5, t_out)
-        t_discharge = np.where(comp, t_flow + 25 + 15 * load, t_out + 0.3 * (t_flow - t_out))
-        p_low = np.where(comp, 4.7 * np.exp(0.027 * t_evap), 4.7 * np.exp(0.027 * t_out))
-        p_high = np.where(comp, 4.7 * np.exp(0.027 * (t_flow + 5)), 4.7 * np.exp(0.027 * t_out))
+        # --- borehole: extraction cools the brine (up to ~4 K at full load), recovers when idle
+        extract = np.where(g & comp & (op_mode != 3), load, 0)
+        self.drawdown = (self.drawdown + 0.02 * (4 * extract - self.drawdown)).astype(F32)
+
+        # --- refrigerant cycle (brine-to-refrigerant plate exchangers need a smaller approach than air coils)
+        approach = np.where(g, 3 + 2 * load, 7 + 3 * load)
+        t_evap = np.where(comp, t_src - approach - 3 * f.degraded, t_src)
+        t_suction = np.where(comp, t_evap + 5, t_src)
+        t_discharge = np.where(comp, t_flow + 25 + 15 * load, t_amb + 0.3 * (t_flow - t_amb))
+        p_low = np.where(comp, 4.7 * np.exp(0.027 * t_evap), 4.7 * np.exp(0.027 * t_src))
+        p_high = np.where(comp, 4.7 * np.exp(0.027 * (t_flow + 5)), 4.7 * np.exp(0.027 * t_amb))
         p_low = p_low * np.where(f.degraded, 0.85, 1.0)
         p_high = p_high * np.where(f.degraded, 0.92, 1.0)
 
         # --- power, heat, COP
         lift = np.maximum(t_flow + 5 - t_evap, 10)
         carnot_cop = 0.5 * (t_flow + 5 + 273.15) / lift
-        cool_cop = np.clip(3.8 - 0.08 * (t_out - 25), 2, 5)
+        # cooling rejects heat into the outdoor air or into the (cool) ground
+        cool_cop = np.where(g, np.clip(5.5 - 0.1 * (t_brine - 10), 3.5, 6.5), np.clip(3.8 - 0.08 * (t_out - 25), 2, 5))
         cop_c = np.where(op_mode == 3, cool_cop, carnot_cop) * np.where(f.degraded, 0.72, 1.0)
         cop_c = np.clip(cop_c * (1 + N(0.02)), 1.3, 6.5)
         heat_out = np.where(comp, f.rated_kw * freq / 110 * np.where(f.degraded, 0.85, 1.0), 0)
@@ -228,11 +251,11 @@ class Simulator:
         heat_out = heat_out + backup * 2.95
         cop = np.where(comp & (power_in > 0.05), np.maximum(heat_out / power_in, 0), 0)
 
-        fan = np.where(comp & ~defrost, 250 + 650 * load, 0)
+        fan = np.where(comp & ~defrost & ~g, 250 + 650 * load, 0)  # ground source: no outdoor unit
         if silent.any():
             fan = np.where(silent & comp, np.minimum(fan, 500), fan)
         eev = np.where(comp, 15 + 55 * load + N(1.0), 0)
-        inv_temp = 20 + 0.35 * freq + 0.15 * t_out + N(0.5) + 30 * (self.error == 505)
+        inv_temp = 20 + 0.35 * freq + 0.15 * t_amb + N(0.5) + 30 * (self.error == 505)
         voltage = 230 + N(1.5)
         current = power_in * 1000 / voltage
 

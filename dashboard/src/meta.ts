@@ -20,6 +20,7 @@ export interface Meta {
   models: string[]
   countries: string[]
   firmwares: string[]
+  sources: string[]
   minTs: number // unix seconds
   maxTs: number
   pumps: number
@@ -32,9 +33,10 @@ export async function loadMeta(schema: Schema): Promise<Meta> {
   const [vars, dims, range] = await Promise.all([
     query<Variable>(`SELECT position, name, kind, unit, subsystem, description, core, value_labels
                      FROM heatpump.variables FINAL ORDER BY position`),
-    query<{ models: string[]; countries: string[]; firmwares: string[]; pumps: number }>(
+    query<{ models: string[]; countries: string[]; firmwares: string[]; sources: string[]; pumps: number }>(
       `SELECT arraySort(groupUniqArray(model)) AS models, arraySort(groupUniqArray(country)) AS countries,
-              arraySort(groupUniqArray(firmware)) AS firmwares, count() AS pumps FROM heatpump.pumps FINAL`),
+              arraySort(groupUniqArray(firmware)) AS firmwares,
+              arraySort(groupUniqArray(source)) AS sources, count() AS pumps FROM heatpump.pumps FINAL`),
     query<{ lo: number; hi: number }>(rangeSql),
   ])
   const variables = vars.data

@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS heatpump.pumps
     serial String,
     model LowCardinality(String),
     rated_kw Float32,
+    source LowCardinality(String) COMMENT 'Heat source: air (outdoor air) or ground (brine from a borehole)',
     firmware LowCardinality(String),
     country LowCardinality(String),
     lat Float32,
