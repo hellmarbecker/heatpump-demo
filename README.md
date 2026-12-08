@@ -47,6 +47,12 @@ uv run hpgen stream --speedup 60       # one simulated hour per real minute
 `stream` resumes right after existing data (and continues the cumulative counters from
 ClickHouse) if that data is less than 6 hours old; otherwise it starts at "now".
 
+`--schema` picks the target table(s): `auto` (wide, plus narrow once it has data), `wide`,
+`narrow`, `both`, or `map` for the hybrid map table `telemetry_map_b` only (create it first
+with `tools/map_table.py --buckets`, see [Map attributes](#3-map-attributes-otellog-style-hybrid-measured)).
+The demo service streams with `--schema map` since 2026-12-08 09:55 UTC; the wide and narrow
+tables end there and are kept for comparison.
+
 **Full scale:** `hpgen init --pumps 100000 --drop`. One tick (100k rows × 1,802 columns)
 generates in ~1.7–2.1 s, so live mode keeps up with real time (see [Load test](#load-test-100k-pumps)).
 The simulator holds ~0.6 GB of state per 100k pumps. For long backfills at full scale, run
@@ -194,9 +200,9 @@ points), queries mostly touch one variable at a time, or as a secondary table fo
 diagnostics.
 
 **Try it:** this repo also implements the narrow schema (`heatpump.telemetry_narrow`, same
-data) as a live alternative. Switch the dashboard header from *Wide* to *Narrow*, and every
-panel runs the same question against the narrow table. The *Schemas* tab compares storage and
-runs six reference queries on both. See [Narrow alternative](#narrow-alternative) below.
+data) as an alternative. Switch the dashboard header to *Narrow*, and every panel runs the
+same question against the narrow table. The *Schemas* tab compares storage and runs six
+reference queries on wide, narrow and map. See [Narrow alternative](#narrow-alternative) below.
 
 ### 3. Map attributes ("OTel/log style"): hybrid, measured
 
@@ -284,9 +290,14 @@ merge.
 **Cons:** it needs the `with_buckets` map serialization of a recent ClickHouse (measured on 26.8) and `Nullable` map values, or
 sparse reads fall back to whole-map reads or wrong averages. The value type is one per map, so
 states and measurements need a map each, and integer counters would need another. Sparse
-variables carry no type, codec or comment of their own. Not measured: the insert path (the
-stream does not write the map tables, which are a snapshot), merges under live load, and the
-100k-pump scale.
+variables carry no type, codec or comment of their own. Not measured yet: merges under live
+load and the 100k-pump scale.
+
+**Live:** since 2026-12-08 the demo streams into `telemetry_map_b` (`hpgen stream --schema
+map`), and both dashboards read it by default. The generator builds the two maps from each
+batch on the client (`to_map` in `generator/hpgen/cli.py`). One minute of 1,000 pumps is a
+~1 MB Arrow upload with 42 columns that inserts in ~0.4 s, against ~0.8 s for the same batch
+as 1,802 wide columns.
 
 ### 4. Worth knowing: the `JSON` type
 
@@ -306,7 +317,7 @@ single sparse-variable scans. **The hybrid map table is a close alternative**: c
 as columns plus `with_buckets` maps with `Nullable` values. It stores 7% more and reads a sparse
 variable at 1.3–1.4× the wide table's time, but it answers core queries 2–3× faster and needs
 no DDL for new variables. It is the better fit if the long tail grows or becomes open-ended;
-its insert and merge behaviour under live load is not measured yet. A `JSON` column or a narrow
+its merge behaviour under live load is not measured yet. A `JSON` column or a narrow
 side table are the other options for the long tail.
 
 ### Measured on the simulated data
@@ -572,10 +583,13 @@ projections, not measurements.
   top/bottom pumps.
 - **Pump detail:** operating-mode timeline, temperatures, power, COP and counter deltas for
   one pump.
-- **Schemas:** storage of the wide vs. narrow table, and six reference queries run against
-  both with time, rows/bytes read and peak memory.
-- **Schema switch (header):** *Wide* or *Narrow*. Every panel above then queries that
-  table. The choice is remembered per browser.
+- **Schemas:** storage of the wide, narrow and map tables, and six reference queries run
+  against all three with time, rows/bytes read and peak memory. The window is the last 24 h
+  that all three cover, so it ends where wide and narrow stopped being streamed.
+- **Schema switch (header):** *Map* (default, the live `telemetry_map_b`), *Wide* or
+  *Narrow*. Every panel above then queries that table. In map mode, sparse variables are read
+  as `measurements['name']` / `states['name']` (see `dashboard/src/source.ts`). The choice is
+  remembered per browser.
 
 All queries use ClickHouse typed query parameters (`{col:Identifier}`,
 `{ids:Array(UInt32)}`, …), so user input is never concatenated into SQL. They run read-only:
@@ -589,8 +603,8 @@ service. All tiles are raw SQL tiles. `python3 clickstack/build.py` writes
 `clickstack/dashboards/*.json`. To import them:
 
 1. In ClickStack (the *ClickStack* link in the Cloud console), go to *Team settings › Sources*
-   and add a Logs source called **Heat pump telemetry (wide)** on `heatpump.telemetry`, with
-   timestamp column `ts`.
+   and add a Logs source called **Heat pump telemetry (map)** on `heatpump.telemetry_map_b`,
+   with timestamp column `ts`.
 2. Go to *Dashboards › Import* and import each file.
 
 What differs from the React app:
@@ -601,15 +615,16 @@ What differs from the React app:
   and you can type to search it. In this dataset only 894 of them ever report a value
   (sparse fill), so picking one of the others gives empty tiles.
 - **Explorer:** the state filters are fixed to `op_mode`, `compressor_on`,
-  `defrost_active` and `alarm_active`. It reads the measurement from the narrow table and
-  applies the state and pump filters from the wide table. The top and bottom 15 pumps are
+  `defrost_active` and `alarm_active`. Filters and measurement come from the same map-table
+  row: a core measurement is its column, any other is `measurements[name]`, picked with a
+  `multiIf` over the 26 core names. The name is a constant, so only one map bucket is read. The top and bottom 15 pumps are
   two separate tables, not a toggle.
 - **Saved defaults:** each dashboard opens on the last 24 hours, and the Explorer also opens
   with `compressor_on = on` and `defrost_active = off`. These were saved in the ClickStack UI
   (*Save Query & Filters as Default*) and are not in the JSON.
 - **Pump detail:** the operating-mode strip is a stacked bar of minutes per mode per bucket.
-- **Schemas:** there is no wide/narrow header switch. Each reference query is shown twice,
-  once per schema. ClickStack does not show query statistics, so a tile reads each tile's
+- **Schemas:** there is no schema switch in the header. Each reference query is shown three
+  times, once per schema (wide, narrow, map). ClickStack does not show query statistics, so a tile reads each tile's
   time, rows, bytes and memory from `system.query_log`. Each query is tagged with a
   `/* hp:<scenario>:<schema> */` comment.
 - **Clicking a pump:** a row in *Active alarms* (Fleet overview) or in the lowest/highest 15

@@ -9,8 +9,9 @@ projection used from system.query_log. Every table's results are compared with t
     uv run --project generator python tools/bench_schemas.py --tables wide narrow narrow_pk
 
 `map` / `map_b` are the hybrid Map tables (core variables as columns, sparse ones as map keys)
-with basic and with_buckets serialization; build them with tools/map_table.py [--buckets]. They
-are a snapshot, so the window ends at the oldest max(ts) of the tables compared.
+with basic and with_buckets serialization; build them with tools/map_table.py [--buckets]. Only
+one table is streamed at a time (since 2026-12-08: map_b), so the window ends at the oldest max(ts)
+of the wide/map tables compared.
 
 `narrow_pk` is the (pump_id, ts)-ordered experiment table (README: "Experiment: narrow ordered
 by (pump_id, ts)"); it no longer exists, recreate it with tools/narrow_pk.py first.

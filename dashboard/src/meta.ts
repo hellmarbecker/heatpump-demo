@@ -1,5 +1,5 @@
 import { query } from './ch'
-import { setCoreVariables, type Schema } from './source'
+import { setCatalog, TABLE, type Schema } from './source'
 
 export interface Variable {
   position: number
@@ -27,9 +27,8 @@ export interface Meta {
 
 export async function loadMeta(schema: Schema): Promise<Meta> {
   // The time range comes from the selected table (the narrow one may still be filling).
-  const rangeSql = schema === 'wide'
-    ? 'SELECT toUnixTimestamp(min(ts)) AS lo, toUnixTimestamp(max(ts)) AS hi FROM heatpump.telemetry'
-    : "SELECT toUnixTimestamp(min(ts)) AS lo, toUnixTimestamp(max(ts)) AS hi FROM heatpump.telemetry_narrow WHERE var = 'op_mode'"
+  const rangeSql = `SELECT toUnixTimestamp(min(ts)) AS lo, toUnixTimestamp(max(ts)) AS hi FROM ${TABLE[schema]}`
+    + (schema === 'narrow' ? " WHERE var = 'op_mode'" : '')
   const [vars, dims, range] = await Promise.all([
     query<Variable>(`SELECT position, name, kind, unit, subsystem, description, core, value_labels
                      FROM heatpump.variables FINAL ORDER BY position`),
@@ -39,7 +38,7 @@ export async function loadMeta(schema: Schema): Promise<Meta> {
     query<{ lo: number; hi: number }>(rangeSql),
   ])
   const variables = vars.data
-  setCoreVariables(variables.filter((v) => v.core).map((v) => v.name))
+  setCatalog(variables)
   return {
     variables,
     byName: new Map(variables.map((v) => [v.name, v])),

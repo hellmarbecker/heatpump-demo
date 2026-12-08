@@ -17,8 +17,9 @@ the wide table does (a plain value type returns 0). That keeps a key lookup a pu
     uv run --project generator python tools/map_table.py --drop          # recreate
 
 The table is filled server-side from heatpump.telemetry, one day partition at a time, up to the
-last full minute when the script starts (a fixed snapshot; the stream keeps writing to the wide
-table only). `--buckets` sets map_serialization_version = 'with_buckets' (also for insert-level
+last full minute when the script starts. Run again without --drop to catch up from where the
+table ends (e.g. before switching the stream to it: `hpgen stream --schema map` writes
+telemetry_map_b directly). `--buckets` sets map_serialization_version = 'with_buckets' (also for insert-level
 parts), which splits each map into key buckets so that reading one key does not decompress the
 whole map. Parts are forced to the Wide format (min_bytes_for_wide_part = 0): these parts are
 ~200 MB and would otherwise be Compact, unlike the wide table's or any production-size part.

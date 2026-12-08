@@ -8,7 +8,12 @@ interface Storage { table: string; rows: number; compressed: number; uncompresse
 
 const TIME = 'ts >= {from:DateTime} AND ts < {to:DateTime}'
 
-/** The same question asked of both schemas. Each builds its SQL via source(). */
+const SCHEMAS: Schema[] = ['wide', 'narrow', 'map']
+const LABEL: Record<string, string> = {
+  telemetry: 'telemetry (wide)', telemetry_narrow: 'telemetry_narrow', telemetry_map_b: 'telemetry_map_b (map)',
+}
+
+/** The same question asked of every schema. Each builds its SQL via source(). */
 const SCENARIOS: { key: string; title: string; note: string; build: (schema: Schema, p: Params) => string }[] = [
   {
     key: 'core',
@@ -80,26 +85,27 @@ export function Schemas() {
        sum(data_uncompressed_bytes) AS uncompressed, count() AS parts,
        toUnixTimestamp(min(min_time)) AS lo, toUnixTimestamp(max(max_time)) AS hi
 FROM system.parts
-WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow') AND active
+WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow', 'telemetry_map_b') AND active
 GROUP BY table ORDER BY table`, {})
   // Pump-minutes per table: op_mode is a core variable, so it is in every report.
-  const minutes = useQuery<{ wide: number; narrow: number }>(
+  const minutes = useQuery<{ wide: number; narrow: number; map: number }>(
     `SELECT (SELECT count() FROM heatpump.telemetry) AS wide,
-       (SELECT count() FROM heatpump.telemetry_narrow WHERE var = 'op_mode') AS narrow`, {})
+       (SELECT count() FROM heatpump.telemetry_narrow WHERE var = 'op_mode') AS narrow,
+       (SELECT count() FROM heatpump.telemetry_map_b) AS map`, {})
   const [results, setResults] = useState<Record<string, Record<Schema, Result>>>({})
   const [running, setRunning] = useState(false)
 
-  const wide = storage.data.find((r) => r.table === 'telemetry')
-  const narrow = storage.data.find((r) => r.table === 'telemetry_narrow')
-  // Benchmark window: the last 24 h that both tables cover.
-  const to = wide && narrow ? Math.min(wide.hi, narrow.hi) + 1 : 0
-  const from = wide && narrow ? Math.max(to - 86400, wide.lo, narrow.lo) : 0
+  // Benchmark window: the last 24 h that all tables cover. Only the map table is streamed now,
+  // so the window ends where wide and narrow stopped.
+  const all = storage.data.length === SCHEMAS.length
+  const to = all ? Math.min(...storage.data.map((r) => r.hi)) + 1 : 0
+  const from = all ? Math.max(to - 86400, ...storage.data.map((r) => r.lo)) : 0
 
   async function run() {
     setRunning(true)
     setResults({})
     for (const sc of SCENARIOS) {
-      for (const schema of ['wide', 'narrow'] as Schema[]) {
+      for (const schema of SCHEMAS) {
         const p: Params = { from, to }
         const sql = sc.build(schema, p)
         let r: Result
@@ -114,8 +120,8 @@ GROUP BY table ORDER BY table`, {})
     <>
       <div className="card" style={{ marginBottom: 16 }}>
         <h2>Storage</h2>
-        <p className="sub">The same simulated data in both layouts. Each pump-minute is 1 wide row (with 1,800 columns, mostly NULL)
-          or one narrow row per value the pump actually reported.</p>
+        <p className="sub">The same simulated data in three layouts. Each pump-minute is 1 wide row (with 1,800 columns, mostly NULL),
+          one narrow row per value the pump actually reported, or 1 map row (38 core columns plus a map of the sparse values).</p>
         <table className="data">
           <thead><tr>
             <th>Table</th><th className="num">Rows</th><th className="num">Pump-minutes</th><th className="num">Compressed</th>
@@ -123,18 +129,19 @@ GROUP BY table ORDER BY table`, {})
           </tr></thead>
           <tbody>
             {storage.data.map((r) => {
-              const pm = (r.table === 'telemetry' ? minutes.data[0]?.wide : minutes.data[0]?.narrow) ?? NaN
+              const m = minutes.data[0]
+              const pm = (r.table === 'telemetry' ? m?.wide : r.table === 'telemetry_narrow' ? m?.narrow : m?.map) ?? NaN
               const perMinute = r.table === 'telemetry_narrow' ? r.rows / pm : NaN
               return (
                 <tr key={r.table}>
-                  <td>{r.table === 'telemetry' ? 'telemetry (wide)' : 'telemetry_narrow'}</td>
+                  <td>{LABEL[r.table] ?? r.table}</td>
                   <td className="num">{fmtNum(r.rows)}</td>
                   <td className="num">{fmtNum(pm)}</td>
                   <td className="num">{fmtBytes(r.compressed)}</td>
                   <td className="num">{fmtBytes(r.uncompressed)}</td>
                   <td className="num">{fmtNum(r.uncompressed / r.compressed, 1)}×</td>
                   <td className="num">{fmtNum(r.compressed / pm)}</td>
-                  <td className="num">{r.table === 'telemetry' ? '1,800 columns' : `${fmtNum(perMinute)} (${fmtNum(100 * perMinute / 1800, 1)} %)`}</td>
+                  <td className="num">{r.table === 'telemetry' ? '1,800 columns' : r.table === 'telemetry_narrow' ? `${fmtNum(perMinute)} (${fmtNum(100 * perMinute / 1800, 1)} %)` : '38 columns + map keys'}</td>
                   <td className="num">{fmtNum(r.parts)}</td>
                 </tr>
               )
@@ -143,7 +150,8 @@ GROUP BY table ORDER BY table`, {})
         </table>
         <p className="sub" style={{ marginTop: 8 }}>
           Narrow row counts include rows hidden by lightweight deletes until the next merge. While <code>hpgen derive-narrow</code> is
-          running, the narrow table covers less time than the wide one.
+          running, the narrow table covers less time than the wide one. Only <code>telemetry_map_b</code> is streamed
+          (<code>hpgen stream --schema map</code>); wide and narrow end where the stream was switched.
         </p>
         <QueryInfo result={storage.result} />
       </div>
@@ -151,9 +159,9 @@ GROUP BY table ORDER BY table`, {})
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
-            <h2>Same question, both schemas</h2>
+            <h2>Same question, three schemas</h2>
             <p className="sub">
-              {from ? `Window: ${new Date(from * 1000).toLocaleString()} – ${new Date(to * 1000).toLocaleString()} (last 24 h covered by both tables). ` : ''}
+              {from ? `Window: ${new Date(from * 1000).toLocaleString()} – ${new Date(to * 1000).toLocaleString()} (last 24 h covered by all tables). ` : ''}
               Queries run one at a time; numbers are from ClickHouse's own statistics.
             </p>
           </div>
@@ -165,13 +173,13 @@ GROUP BY table ORDER BY table`, {})
             <th className="num">Bytes read</th><th className="num">Peak memory</th>
           </tr></thead>
           <tbody>
-            {SCENARIOS.map((sc) => (['wide', 'narrow'] as Schema[]).map((schema, i) => {
+            {SCENARIOS.map((sc) => SCHEMAS.map((schema, i) => {
               const r = results[sc.key]?.[schema]
               const w = results[sc.key]?.wide?.stats
-              const ratio = (a?: number, b?: number) => (schema === 'narrow' && a != null && b ? ` (${fmtNum(a / b, 1)}×)` : '')
+              const ratio = (a?: number, b?: number) => (schema !== 'wide' && a != null && b ? ` (${fmtNum(a / b, 1)}×)` : '')
               return (
                 <tr key={sc.key + schema}>
-                  {i === 0 && <td rowSpan={2} style={{ maxWidth: 360 }}><b>{sc.title}</b><div className="muted">{sc.note}</div></td>}
+                  {i === 0 && <td rowSpan={SCHEMAS.length} style={{ maxWidth: 360 }}><b>{sc.title}</b><div className="muted">{sc.note}</div></td>}
                   <td>{schema}</td>
                   {r?.error ? <td colSpan={4} className="error">{r.error.slice(0, 160)}</td> : r?.stats ? (
                     <>

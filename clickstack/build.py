@@ -3,8 +3,13 @@
     python clickstack/build.py        # writes clickstack/dashboards/*.json
 
 Import each file in ClickStack: Dashboards > Import. Every tile is a raw SQL tile on the
-"heatpump-demo" connection; the source "Heat pump telemetry (wide)" (heatpump.telemetry,
+"heatpump-demo" connection; the source "Heat pump telemetry (map)" (heatpump.telemetry_map_b,
 timestamp column ts) must exist first.
+
+The dashboards read the hybrid map table, which `hpgen stream --schema map` writes: core
+variables are columns, the sparse ones are keys of the `measurements` / `states` maps
+(Nullable values, so a missing key is NULL). The Schemas dashboard compares it with the wide
+and the narrow table, which are no longer streamed.
 """
 
 from __future__ import annotations
@@ -14,11 +19,22 @@ import uuid
 from pathlib import Path
 
 CONNECTION = "heatpump-demo"
-SOURCE = "Heat pump telemetry (wide)"
+SOURCE = "Heat pump telemetry (map)"
+TABLE = "heatpump.telemetry_map_b"
+# Core measurements and counters (hpgen.catalog, core=True, kind != state): columns of the map table.
+# Every other measurement is a key of the `measurements` map.
+CORE_MEASUREMENTS = [
+    "t_outdoor", "t_flow", "t_return", "t_flow_setpoint", "t_dhw", "t_room", "t_suction", "t_discharge",
+    "t_evaporator", "p_high", "p_low", "compressor_freq", "fan_speed", "flow_rate", "eev_position",
+    "inverter_temp", "supply_voltage", "current", "power_in", "heat_out", "cop", "energy_in_wh",
+    "heat_out_wh", "compressor_starts", "compressor_run_min", "defrost_count"]
+CORE = set(CORE_MEASUREMENTS) | {"op_mode", "compressor_on", "defrost_active", "dhw_active", "backup_heater_on",
+                                  "circ_pump_on", "fan_on", "error_code", "alarm_active", "sg_ready_state",
+                                  "silent_mode", "four_way_valve"}
 OUT = Path(__file__).parent / "dashboards"
 
 # The "last 10 minutes" the React app's KPI tiles use: relative to the newest data, not the clock.
-LAST10 = "ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 10 MINUTE"
+LAST10 = f"ts >= (SELECT max(ts) FROM {TABLE}) - INTERVAL 10 MINUTE"
 OP_MODE_LABEL = "transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode))"
 ERROR_LABEL = ("transform(error_code, [0, 101, 202, 303, 404, 505], ['none', 'high pressure trip', 'low pressure trip', "
                "'flow sensor fault', 'communication fault', 'inverter overtemperature'], 'unknown')")
@@ -96,18 +112,18 @@ def multi_if(var_alias: str, cases: dict[str, str]) -> str:
 
 
 def fleet() -> dict:
-    kpi = lambda expr: f"SELECT {expr} AS value\nFROM heatpump.telemetry\nWHERE {LAST10}"  # noqa: E731
+    kpi = lambda expr: f"SELECT {expr} AS value\nFROM {TABLE}\nWHERE {LAST10}"  # noqa: E731
     tiles = [
         tile("Pumps reporting (last 10 min)", "number", kpi("uniq(pump_id)"), 0, 0, 5, 5),
         tile("Compressors running (%)", "number", kpi("round(100 * avg(compressor_on), 1)"), 5, 0, 5, 5),
         tile("Avg heating COP", "number", kpi("round(avgIf(cop, op_mode = 1 AND defrost_active = 0), 2)"), 10, 0, 5, 5),
         tile("Fleet electrical load (MW)", "number", kpi("round(sum(power_in) / 10 / 1000, 2)"), 15, 0, 5, 5),
         tile("Pumps in alarm", "number", kpi("uniqIf(pump_id, alarm_active = 1)"), 20, 0, 4, 5),
-        tile("Fleet electrical load vs. heat delivered (kW)", "line", """
+        tile("Fleet electrical load vs. heat delivered (kW)", "line", f"""
 SELECT $__timeInterval(ts) AS t,
        round(avg(power_in) * uniq(pump_id)) AS `Electrical input (kW)`,
        round(avg(heat_out) * uniq(pump_id)) AS `Heat output (kW)`
-FROM heatpump.telemetry
+FROM {TABLE}
 WHERE $__timeFilter(ts)
 GROUP BY t ORDER BY t""", 0, 5, 24, 11, "Average per pump × pumps reporting, per bucket."),
         tile("Fleet KPI by pump attribute", "bar", f"""
@@ -115,7 +131,7 @@ WITH coalesce($metric, 'Defrost share of run time (%)') AS m,
      coalesce($dim, 'firmware') AS d
 SELECT multiIf(d = 'model', p.model, d = 'country', p.country, p.firmware) AS grp,
        round({multi_if('m', METRICS)}, 3) AS v
-FROM heatpump.telemetry AS t
+FROM {TABLE} AS t
 INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
 WHERE $__timeFilter(t.ts)
 GROUP BY grp ORDER BY grp""", 0, 16, 12, 12, "Pick the metric and the pump attribute with the Metric and By filters above."),
@@ -126,14 +142,14 @@ SELECT a.pump_id AS Pump,
        p.model AS Model, p.firmware AS Firmware, p.country AS Country
 FROM (
   SELECT pump_id, argMax(error_code, ts) AS code, argMax({ERROR_LABEL}, ts) AS label
-  FROM heatpump.telemetry
+  FROM {TABLE}
   WHERE {LAST10}
   GROUP BY pump_id HAVING code != 0
 ) AS a
 LEFT JOIN (
   SELECT pump_id, min(ts) AS since
-  FROM heatpump.telemetry
-  WHERE ts >= (SELECT max(ts) FROM heatpump.telemetry) - INTERVAL 1 DAY - INTERVAL 10 MINUTE AND error_code != 0
+  FROM {TABLE}
+  WHERE ts >= (SELECT max(ts) FROM {TABLE}) - INTERVAL 1 DAY - INTERVAL 10 MINUTE AND error_code != 0
   GROUP BY pump_id
 ) AS s ON s.pump_id = a.pump_id
 LEFT JOIN heatpump.pumps AS p ON p.pump_id = a.pump_id
@@ -154,25 +170,29 @@ LIMIT 50""", 12, 16, 12, 12, "Pumps whose latest report in the last 10 minutes c
 MEASUREMENTS_SQL = "SELECT name FROM heatpump.variables FINAL WHERE kind = 'measurement' ORDER BY name"
 AGGS = {"Average": "avg(n.value)", "Minimum": "min(n.value)", "Maximum": "max(n.value)",
         "95th percentile": "quantile(0.95)(n.value)", "Sum": "sum(n.value)"}
-GROUPS = {"op_mode": "w.op_mode_label", "model": "p.model", "firmware": "p.firmware", "country": "p.country",
-          "compressor_on": "w.compressor_label", "defrost_active": "w.defrost_label",
-          "alarm_active": "w.alarm_label", "error_code": "w.error_label"}
+GROUPS = {"op_mode": "n.op_mode_label", "model": "p.model", "firmware": "p.firmware", "country": "p.country",
+          "compressor_on": "n.compressor_label", "defrost_active": "n.defrost_label",
+          "alarm_active": "n.alarm_label", "error_code": "n.error_label"}
 MODELS = ["AW-12", "AW-16 Pro", "AW-6", "AW-9", "HX-12 Hybrid", "HX-8 Hybrid"]
 FIRMWARES = ["4.2.1", "4.3.0", "5.0.2"]
 COUNTRIES = ["AT", "CH", "DE", "DK", "FR", "IT", "NL", "NO", "PL", "SE"]
 
-# The measurement comes from the narrow table (any variable by name); the state filters and the
-# pump selection are applied on the wide table and joined on (pump_id, ts).
+# The measurement is picked by name: a core column, else measurements[name]. mv is a constant, so
+# the map read is one with_buckets bucket; a pump-minute without that key gives NULL.
+MEASURE_VALUE = "multiIf({}, toFloat64(measurements[mv]))".format(
+    ", ".join(f"mv = '{m}', toFloat64({m})" for m in CORE_MEASUREMENTS))
+# One table: the state filters, the pump selection and the measurement come from the same row.
 EXPLORER_FROM = f"""
-FROM heatpump.telemetry_narrow AS n
-INNER JOIN (
+FROM (
+  WITH coalesce($measure, 'cop') AS mv
   SELECT pump_id, ts, leftPad(toString(pump_id), 4, '0') AS pump_s,
+         {MEASURE_VALUE} AS value,
          {OP_MODE_LABEL} AS op_mode_label,
          if(compressor_on = 1, 'on', 'off') AS compressor_label,
          if(defrost_active = 1, 'on', 'off') AS defrost_label,
          if(alarm_active = 1, 'on', 'off') AS alarm_label,
          {ERROR_LABEL} AS error_label
-  FROM heatpump.telemetry
+  FROM {TABLE}
   WHERE $__timeFilter(ts)
     AND $__filter(op_mode_label, $op_mode)
     AND $__filter(compressor_label, $compressor_on)
@@ -181,9 +201,9 @@ INNER JOIN (
     AND $__filter(pump_s, $pump)
     AND pump_id IN (SELECT pump_id FROM heatpump.pumps
                     WHERE $__filter(model, $model) AND $__filter(firmware, $firmware) AND $__filter(country, $country))
-) AS w ON w.pump_id = n.pump_id AND w.ts = n.ts"""
+) AS n"""
 EXPLORER_WITH = "WITH coalesce($measure, 'cop') AS mv, coalesce($agg, 'Average') AS ag"
-EXPLORER_WHERE = "WHERE n.var = mv AND $__timeFilter(n.ts)"
+EXPLORER_WHERE = "WHERE n.value IS NOT NULL"
 AGG = multi_if("ag", AGGS)
 
 
@@ -204,7 +224,7 @@ ORDER BY x.v {direction}"""  # noqa: E731
     tiles = [
         tile("Measurement over time", "line", f"""
 {EXPLORER_WITH}
-SELECT $__timeInterval(n.ts) AS t, n.var AS measurement, round({AGG}, 3) AS v
+SELECT $__timeInterval(n.ts) AS t, mv AS measurement, round({AGG}, 3) AS v
 {EXPLORER_FROM.strip()}
 {EXPLORER_WHERE}
 GROUP BY t, measurement ORDER BY t""", 0, 0, 24, 11,
@@ -242,8 +262,8 @@ PUMP = "pump_id = toUInt32(ifNull($pump, '1'))"
 
 
 def pump() -> dict:
-    counter = lambda expr: f"SELECT {expr} AS value\nFROM heatpump.telemetry\nWHERE {PUMP} AND $__timeFilter(ts)"  # noqa: E731
-    series = lambda cols: f"SELECT $__timeInterval(ts) AS t,\n       {cols}\nFROM heatpump.telemetry\nWHERE {PUMP} AND $__timeFilter(ts)\nGROUP BY t ORDER BY t"  # noqa: E731
+    counter = lambda expr: f"SELECT {expr} AS value\nFROM {TABLE}\nWHERE {PUMP} AND $__timeFilter(ts)"  # noqa: E731
+    series = lambda cols: f"SELECT $__timeInterval(ts) AS t,\n       {cols}\nFROM {TABLE}\nWHERE {PUMP} AND $__timeFilter(ts)\nGROUP BY t ORDER BY t"  # noqa: E731
     tiles = [
         tile("Pump", "table", f"""
 SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, firmware AS Firmware,
@@ -257,7 +277,7 @@ WHERE {PUMP}""", 0, 0, 8, 5, "Pick the pump with the Pump filter (default #1).")
         tile("Defrosts", "number", counter("max(defrost_count) - min(defrost_count)"), 20, 0, 4, 5),
         tile("Operating mode (minutes per bucket)", "stacked_bar", f"""
 SELECT $__timeInterval(ts) AS t, {OP_MODE_LABEL} AS mode, count() AS minutes
-FROM heatpump.telemetry
+FROM {TABLE}
 WHERE {PUMP} AND $__timeFilter(ts)
 GROUP BY t, mode ORDER BY t""", 0, 5, 24, 7),
         tile("Temperatures (°C)", "line", series(
@@ -288,6 +308,17 @@ def narrow_source(vars_: list[str], prefilter: str) -> str:
             f"  WHERE var IN ({in_list}) AND {prefilter}\n  GROUP BY pump_id, ts\n)")
 
 
+def map_source(vars_: list[str], prefilter: str) -> str:
+    """Same as dashboard/src/source.ts: core variables as columns, sparse ones as map keys."""
+    cols = ", ".join(v if v in CORE else f"measurements['{v}'] AS {v}" for v in vars_)
+    return f"(SELECT pump_id, ts, {cols} FROM {TABLE} WHERE {prefilter})"
+
+
+SCHEMA_SOURCE = {
+    "wide": lambda vars_, prefilter: "heatpump.telemetry",
+    "narrow": narrow_source,
+    "map": map_source,
+}
 TIME = "$__timeFilter(ts)"
 SCENARIOS = [
     ("core", "State filter + measurement, all pumps", "line", ["cop", "compressor_on", "defrost_active"], TIME,
@@ -318,8 +349,9 @@ SELECT table AS Table, sum(rows) AS Rows,
        round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 1) AS Ratio,
        count() AS Parts
 FROM system.parts
-WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow') AND active
-GROUP BY table ORDER BY table""", 0, 0, 12, 6, "The same simulated data in both layouts."),
+WHERE database = 'heatpump' AND table IN ('telemetry', 'telemetry_narrow', 'telemetry_map_b') AND active
+GROUP BY table ORDER BY table""", 0, 0, 12, 6,
+             "The same simulated data in three layouts. Only telemetry_map_b is streamed; wide and narrow end where the stream was switched."),
         tile("Query cost per scenario (last hour, from query_log)", "table", """
 SELECT extract(query, 'hp:([a-z0-9]+):') AS Scenario,
        extract(query, 'hp:[a-z0-9]+:([a-z]+)') AS Schema,
@@ -332,14 +364,13 @@ FROM clusterAllReplicas('default', system.query_log)
 WHERE event_time > now() - INTERVAL 1 HOUR AND type = 'QueryFinish'
   AND query LIKE '%/* hp:%' AND query NOT LIKE '%system.query_log%'
 GROUP BY Scenario, Schema ORDER BY Scenario, Schema""", 12, 0, 12, 6,
-             "Timings of the scenario tiles below. Refresh the dashboard, then this tile, to compare wide and narrow."),
+             "Timings of the scenario tiles below. Refresh the dashboard, then this tile, to compare the schemas."),
     ]
     y = 6
     for key, title, display, vars_, prefilter, build in SCENARIOS:
-        for i, schema in enumerate(("wide", "narrow")):
-            src = "heatpump.telemetry" if schema == "wide" else narrow_source(vars_, prefilter)
-            sql = f"/* hp:{key}:{schema} */\n" + build(src)
-            tiles.append(tile(f"{title} · {schema}", display, sql, 12 * i, y, 12, 8))
+        for i, (schema, make_source) in enumerate(SCHEMA_SOURCE.items()):
+            sql = f"/* hp:{key}:{schema} */\n" + build(make_source(vars_, prefilter))
+            tiles.append(tile(f"{title} · {schema}", display, sql, 8 * i, y, 8, 8))
         y += 8
     return dashboard("Heat pumps · Schemas", tiles, [])
 

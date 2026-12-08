@@ -5,7 +5,9 @@ import { Explorer } from './pages/Explorer'
 import { Fleet } from './pages/Fleet'
 import { Pump } from './pages/Pump'
 import { Schemas } from './pages/Schemas'
-import type { Schema } from './source'
+import { TABLE, type Schema } from './source'
+
+const SCHEMA_LABEL: Record<Schema, string> = { map: 'Map', wide: 'Wide', narrow: 'Narrow' }
 import './styles.css'
 
 type Tab = 'fleet' | 'explorer' | 'pump' | 'schemas'
@@ -15,7 +17,11 @@ const TABS: Record<Tab, string> = {
 }
 
 function initialSchema(): Schema {
-  try { return localStorage.getItem('schema') === 'narrow' ? 'narrow' : 'wide' } catch { return 'wide' }
+  // map is the live table (hpgen stream --schema map); wide and narrow are kept for comparison
+  try {
+    const s = localStorage.getItem('schema')
+    return s === 'wide' || s === 'narrow' ? s : 'map'
+  } catch { return 'map' }
 }
 
 function App() {
@@ -53,10 +59,10 @@ function App() {
         </nav>
         <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           Schema
-          <div className="seg" title="Run every query against the wide (one column per variable) or the narrow (one row per value) table">
-            {(['wide', 'narrow'] as Schema[]).map((s) => (
+          <div className="seg" title="Run every query against the map (core columns + maps of sparse variables, the live table), the wide (one column per variable) or the narrow (one row per value) table">
+            {(['map', 'wide', 'narrow'] as Schema[]).map((s) => (
               <button key={s} className={schema === s ? 'active' : ''} onClick={() => setSchema(s)}>
-                {s === 'wide' ? 'Wide' : 'Narrow'}
+                {SCHEMA_LABEL[s]}
               </button>
             ))}
           </div>
@@ -64,7 +70,7 @@ function App() {
         {meta && (
           <span className="meta">
             {meta.pumps.toLocaleString()} pumps · {meta.variables.length.toLocaleString()} variables ·
-            {' '}{schema === 'wide' ? 'telemetry' : 'telemetry_narrow'}: {meta.maxTs
+            {' '}{TABLE[schema].replace('heatpump.', '')}: {meta.maxTs
               ? `${new Date(meta.minTs * 1000).toLocaleString()} – ${new Date(meta.maxTs * 1000).toLocaleString()}`
               : 'empty'}
           </span>
@@ -76,7 +82,8 @@ function App() {
         {tab !== 'schemas' && meta && !meta.maxTs && (
           <p className="muted">
             No data in this table yet. Run <code>hpgen backfill</code> / <code>hpgen stream</code>
-            {schema === 'narrow' && <> or <code>hpgen derive-narrow</code></>}.
+            {schema === 'narrow' && <> or <code>hpgen derive-narrow</code></>}
+            {schema === 'map' && <> with <code>--schema map</code>, after <code>tools/map_table.py --buckets</code></>}.
           </p>
         )}
         {tab !== 'schemas' && meta && meta.maxTs > 0 && (

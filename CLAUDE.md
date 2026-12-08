@@ -2,7 +2,7 @@
 
 Context for Claude sessions working on this repo. [README.md](README.md) is the user-facing
 documentation and holds all measured results; this file covers how to work here, the state of
-the environment, and what was learned along the way. Last updated 2026-12-07.
+the environment, and what was learned along the way. Last updated 2026-12-08.
 
 ## What this is
 
@@ -29,7 +29,7 @@ clickhouse/  docker-compose config for a local server
 cd generator && uv sync                                   # once
 uv run hpgen init --pumps 1000                            # tables + catalog + fleet (--drop to recreate)
 uv run hpgen backfill --days 2                            # history
-uv run hpgen stream                                       # live, one INSERT per minute; resumes if data < 6 h old
+uv run hpgen stream --schema map                          # live into telemetry_map_b (the demo's setting); resumes if data < 6 h old
 uv run hpgen derive-narrow                                # fill telemetry_narrow from telemetry server-side
 cd dashboard && npm install && npm run dev                # http://localhost:5173
 python3 clickstack/build.py                               # regenerate ClickStack JSON
@@ -66,16 +66,21 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   create a fresh service with `tools/create_service.py` (needs `CLICKHOUSE_CLOUD_ORG_ID` and an
   API key, see `.env.example`) and rebuild data with `hpgen init` + `backfill`.
 - **Data:** database `heatpump`, 1,000 pumps, sparse fill 10%, from 2026-12-04 16:56 UTC
-  (~4.7 GiB, wide + narrow incl. projection). A `hpgen stream` was running in a terminal on the
-  user's Mac; when it stops, restarting within 6 h resumes without a gap, later starts at "now".
-- **Map benchmark tables:** `heatpump.telemetry_map` / `telemetry_map_b` (~1.4 GiB each), a
-  snapshot up to 2026-12-07 19:06 built by `tools/map_table.py [--buckets]`; the stream does not
-  write them. Results are in README section 3; they can be dropped (ask first).
+  (~4.7 GiB, wide + narrow incl. projection).
+- **Live table is `telemetry_map_b`** (since 2026-12-08 09:55 UTC): `hpgen stream --schema map`
+  runs in a terminal on the user's Mac and writes only that table; when it stops, restarting
+  within 6 h resumes without a gap, later starts at "now". `telemetry` and `telemetry_narrow` end
+  at 09:55 UTC and are kept for comparison; map_b holds the same history (copied from wide with
+  `tools/map_table.py --buckets`). Both dashboards read map_b by default.
+- **Map benchmark table:** `heatpump.telemetry_map` (basic serialization, ~1.4 GiB), a snapshot
+  up to 2026-12-07 19:06; results in README section 3; it can be dropped (ask first).
 - **Leftover:** database `heatpump_load` (~8.3 GiB) from the 100k-pump load test. Results are in
   the README; it can be dropped (ask first): `DROP DATABASE heatpump_load`.
 - **ClickStack** is enabled on the service (Cloud console sidebar → *ClickStack*, opens
-  hyperdx.clickhouse.cloud). It has one source, *Heat pump telemetry (wide)* (Logs type,
-  `heatpump.telemetry`, timestamp `ts`), and the four imported "Heat pumps · …" dashboards.
+  hyperdx.clickhouse.cloud). The dashboards use the source *Heat pump telemetry (map)* (Logs
+  type, `heatpump.telemetry_map_b`, timestamp `ts`); the older *Heat pump telemetry (wide)* on
+  `heatpump.telemetry` still exists. Four imported "Heat pumps · …" dashboards (map versions,
+  imported 2026-12-08; the wide ones were deleted).
   Defaults saved in the UI, not in the JSON: every dashboard opens on the last 24 h; the explorer
   also with `compressor_on = on`, `defrost_active = off`.
 
@@ -142,4 +147,4 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 
 ## Ideas not done yet
 
-- Map tables under live load: insert path in `hpgen stream`, merges, 100k-pump scale.
+- Map table under live load: merges over days of streaming, and the 100k-pump scale.

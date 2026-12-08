@@ -1,14 +1,20 @@
 import type { Params } from './ch'
 
-export type Schema = 'wide' | 'narrow'
+export type Schema = 'wide' | 'narrow' | 'map'
 
 const NAME = /^[a-z][a-z0-9_]*$/
 
 // Core variables are in every report; any other one may be missing from a pump-minute.
 const ALWAYS_PRESENT = new Set<string>()
-export function setCoreVariables(names: string[]) {
+// In the map table the sparse variables are keys of one map per kind.
+const MAP_OF = new Map<string, string>()
+export function setCatalog(vars: { name: string; kind: string; core: boolean }[]) {
   ALWAYS_PRESENT.clear()
-  for (const n of names) ALWAYS_PRESENT.add(n)
+  MAP_OF.clear()
+  for (const v of vars) {
+    if (v.core) ALWAYS_PRESENT.add(v.name)
+    else MAP_OF.set(v.name, v.kind === 'state' ? 'states' : 'measurements')
+  }
 }
 
 /**
@@ -23,12 +29,25 @@ export function setCoreVariables(names: string[]) {
  *         Unreported values have no narrow row; the pivot turns them into NULL, as in
  *         the wide table.
  *
+ * map:    the hybrid table telemetry_map_b: core variables are columns, the sparse ones
+ *         are read as measurements['name'] / states['name']. Map values are Nullable, so a
+ *         missing key is NULL (as in the wide table), and with_buckets serialization reads
+ *         only the bucket holding that key.
+ *
  * `prefilter` should hold the time/pump conditions so the narrow scan is pruned early.
  */
 export function source(schema: Schema, vars: string[], prefilter: string, params: Params): string {
   if (schema === 'wide') return 'heatpump.telemetry'
   const uniq = [...new Set(vars)]
   for (const v of uniq) if (!NAME.test(v)) throw new Error(`invalid variable name: ${v}`)
+  if (schema === 'map') {
+    const cols = uniq.map((v) => (MAP_OF.has(v) ? `${MAP_OF.get(v)}['${v}'] AS ${v}` : v)).join(', ')
+    return `(
+  SELECT pump_id, ts${cols ? `, ${cols}` : ''}
+  FROM heatpump.telemetry_map_b
+  WHERE ${prefilter}
+)`
+  }
   params.nvars = uniq
   if (uniq.length === 1) {
     // One variable: rows are already one per (pump_id, ts), so no pivot is needed.
@@ -57,4 +76,6 @@ export function source(schema: Schema, vars: string[], prefilter: string, params
 )`
 }
 
-export const TABLE: Record<Schema, string> = { wide: 'heatpump.telemetry', narrow: 'heatpump.telemetry_narrow' }
+export const TABLE: Record<Schema, string> = {
+  wide: 'heatpump.telemetry', narrow: 'heatpump.telemetry_narrow', map: 'heatpump.telemetry_map_b',
+}

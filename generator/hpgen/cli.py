@@ -8,6 +8,7 @@
   hpgen stream --speedup 60          simulated clock runs 60x faster than real time
   hpgen derive-narrow                fill the narrow table from the wide one (server-side)
   hpgen stream --schema both         write every batch to the wide and the narrow table
+  hpgen stream --schema map          write to the hybrid map table telemetry_map_b only
   hpgen backfill --fill 0.05         sparser reports: at most 5% of the 1,800 variables per row
 """
 
@@ -24,6 +25,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import numpy as np
 import pyarrow as pa
 
+from .catalog import CATALOG
 from .config import settings
 from .fleet import build_fleet
 from .schema import DB, all_ddl, unpivot_select, variable_rows
@@ -52,7 +54,15 @@ def default_batch_rows() -> int:
 
 FILL_HELP = (f"maximum share of the 1,800 variables present in one report, 0-1 (default {DEFAULT_FILL}); "
              "rows average 90%% of it; the 38 core variables are always present")
-SCHEMA_HELP = "target table(s); auto = wide, plus narrow once telemetry_narrow has data"
+SCHEMA_HELP = ("target table(s); auto = wide, plus narrow once telemetry_narrow has data; "
+               "map = telemetry_map_b only (create it with tools/map_table.py --buckets)")
+SCHEMAS = ["auto", "wide", "narrow", "both", "map"]
+TABLE = {"wide": "telemetry", "narrow": "telemetry_narrow", "map": "telemetry_map_b"}
+# hybrid map table: core variables as columns, the sparse ones as keys of one map per kind
+MAP_CORE = [v.name for v in CATALOG if v.core]
+MAP_COLUMNS = {m: [v.name for v in CATALOG if v.kind == k and not v.core]
+               for m, k in (("states", "state"), ("measurements", "measurement"))}
+MAP_VALUE = {"states": np.uint8, "measurements": np.float32}  # Map(LowCardinality(String), Nullable(...))
 RETRYABLE_CODES = ("Code: 241", "Code: 202", "Code: 252")  # memory limit, too many queries/parts
 
 
@@ -76,11 +86,11 @@ def fleet_size(client) -> int:
     return int(n)
 
 
-def last_counters(client, n: int, before: int) -> dict | None:
+def last_counters(client, n: int, before: int, table: str = "telemetry") -> dict | None:
     """Continue cumulative counters from the data already in ClickHouse."""
     cols = ", ".join(f"argMax({c}, ts)" for c in COUNTER_COLS)
     rows = client.query(
-        f"SELECT pump_id, {cols} FROM {DB}.telemetry "
+        f"SELECT pump_id, {cols} FROM {DB}.{table} "
         f"WHERE ts >= {{lo:DateTime}} AND ts < {{hi:DateTime}} GROUP BY pump_id",
         parameters={"lo": before - 3 * 3600, "hi": before},
     ).result_rows
@@ -147,8 +157,31 @@ def to_narrow(t: pa.Table) -> pa.Table:
     return pa.table({"var": var, "pump_id": pump, "ts": pa.array(ts, type=pa.timestamp("s")), "value": value})
 
 
+def to_map(t: pa.Table) -> pa.Table:
+    """Turn a wide batch into the hybrid map layout of telemetry_map_b.
+
+    Core columns are kept; every other reported (non-NULL) value becomes one key of the
+    `states` or `measurements` map. NULLs (not reported) produce no key.
+    """
+    t = t.combine_chunks()
+    n = t.num_rows
+    out = {c: t.column(c) for c in ["pump_id", "ts", *MAP_CORE]}
+    for m, names in MAP_COLUMNS.items():
+        cols = [t.column(c).chunk(0) for c in names]
+        present = np.stack([np.ones(n, bool) if a.null_count == 0 else a.is_valid().to_numpy(zero_copy_only=False)
+                            for a in cols], axis=1)  # rows x variables
+        values = np.stack([a.to_numpy(zero_copy_only=False) for a in cols], axis=1)
+        rows, idx = np.nonzero(present)  # row-major: the keys of row 0 first
+        offsets = np.zeros(n + 1, np.int32)
+        np.cumsum(np.bincount(rows, minlength=n), out=offsets[1:])
+        keys = pa.array(names).take(pa.array(idx.astype(np.int32)))
+        items = pa.array(values[rows, idx].astype(MAP_VALUE[m]))
+        out[m] = pa.MapArray.from_arrays(pa.array(offsets), keys, items)
+    return pa.table(out)
+
+
 def insert(client, tables: list[pa.Table], targets: list[str]) -> None:
-    """Write one batch of simulated pump-minutes to the wide and/or narrow table.
+    """Write one batch of simulated pump-minutes to the wide, narrow and/or map table.
 
     Rows are sorted by (pump_id, ts) first: neighbouring values are then similar, so zstd
     shrinks the payload ~3x (vs ~1.5x for LZ4 on time-major batches).
@@ -158,18 +191,25 @@ def insert(client, tables: list[pa.Table], targets: list[str]) -> None:
         upload(client, "telemetry", t)
     if "narrow" in targets:
         upload(client, "telemetry_narrow", to_narrow(t))
+    if "map" in targets:
+        upload(client, TABLE["map"], to_map(t))
 
 
 def resolve_targets(client, schema: str) -> list[str]:
     if schema == "both":
         return ["wide", "narrow"]
-    if schema in ("wide", "narrow"):
+    if schema in ("wide", "narrow", "map"):
         return [schema]
     # auto: always wide; narrow too once it has been populated (e.g. by derive-narrow)
     has_narrow = client.query(
         f"SELECT count() > 0 FROM system.parts WHERE database = '{DB}' AND table = 'telemetry_narrow' AND active"
     ).result_rows[0][0]
     return ["wide", "narrow"] if has_narrow else ["wide"]
+
+
+def primary_table(targets: list[str]) -> str:
+    """The table that resuming and counter continuation read from."""
+    return TABLE["wide"] if "wide" in targets else TABLE["map"] if "map" in targets else TABLE["narrow"]
 
 
 def max_ts(client, table: str) -> int | None:
@@ -208,7 +248,8 @@ def run(client, start: int, end: int | None, flush_rows: int, flush_every: int,
     n = fleet_size(client)
     log(f"writing to: {', '.join(targets)}")
     fleet = build_fleet(n)
-    counters = last_counters(client, n, start)
+    # narrow rows carry no counter columns, so a narrow-only run continues from the wide table
+    counters = last_counters(client, n, start, TABLE["map"] if targets == ["map"] else TABLE["wide"])
     log(f"fleet: {n:,} pumps; counters {'continued from ClickHouse' if counters else 'initialised'}")
     sim = Simulator(fleet, start, counters=counters, fill=fill)
     log(f"fill: at most {fill:.0%} of the 1,800 variables per report (core variables always)")
@@ -242,7 +283,7 @@ def cmd_backfill(args) -> None:
     end = parse_time(args.end)
     targets = resolve_targets(client, args.schema)
     if args.resume:
-        last = max_ts(client, "telemetry" if "wide" in targets else "telemetry_narrow")
+        last = max_ts(client, primary_table(targets))
         if last is None:
             sys.exit("--resume: no telemetry yet")
         start = last + 60
@@ -261,7 +302,7 @@ def cmd_stream(args) -> None:
         start = parse_time(args.start)
     else:
         targets = resolve_targets(client, args.schema)
-        last_min = max_ts(client, "telemetry" if "wide" in targets else "telemetry_narrow") or 0
+        last_min = max_ts(client, primary_table(targets)) or 0
         now = parse_time("now")
         # resume right after existing data if it is recent, otherwise start now
         start = last_min + 60 if now - 6 * 3600 < last_min < now else now
@@ -340,7 +381,7 @@ def main() -> None:
     s.add_argument("--start", help="ISO time (UTC); overrides --days")
     s.add_argument("--end", default="now", help="ISO time (UTC) or 'now'")
     s.add_argument("--resume", action="store_true", help="start right after the newest row already loaded")
-    s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
+    s.add_argument("--schema", choices=SCHEMAS, default="auto", help=SCHEMA_HELP)
     s.add_argument("--fill", type=float, default=DEFAULT_FILL, help=FILL_HELP)
     s.add_argument("--batch-rows", type=int, default=None,
                    help="rows per INSERT (default 100k local, 10k for remote/Cloud)")
@@ -350,7 +391,7 @@ def main() -> None:
     s.add_argument("--flush-every", type=int, default=1, help="minutes of data per INSERT (1 = continuous)")
     s.add_argument("--speedup", type=float, default=1.0, help="simulated minutes per real minute")
     s.add_argument("--start", help="ISO time (UTC) of the first simulated minute")
-    s.add_argument("--schema", choices=["auto", "wide", "narrow", "both"], default="auto", help=SCHEMA_HELP)
+    s.add_argument("--schema", choices=SCHEMAS, default="auto", help=SCHEMA_HELP)
     s.add_argument("--fill", type=float, default=DEFAULT_FILL, help=FILL_HELP)
     s.set_defaults(fn=cmd_stream)
 

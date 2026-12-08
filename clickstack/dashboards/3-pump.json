@@ -3,7 +3,7 @@
   "name": "Heat pumps · Pump detail",
   "tiles": [
     {
-      "id": "72eff30b4e2e4d3aae2bc0",
+      "id": "f770b1ce40ea4c528a7efc",
       "x": 0,
       "y": 0,
       "w": 8,
@@ -15,13 +15,13 @@
         "configType": "sql",
         "sqlTemplate": "SELECT pump_id AS Pump, serial AS Serial, model AS Model, rated_kw AS `Rated kW`, firmware AS Firmware,\n       country AS Country, install_date AS Installed\nFROM heatpump.pumps FINAL\nWHERE pump_id = toUInt32(ifNull($pump, '1'))",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Pump",
         "description": "Pick the pump with the Pump filter (default #1)."
       }
     },
     {
-      "id": "4ba24ea6165a42a9839fd3",
+      "id": "9fbe58f074bb41b684fa04",
       "x": 8,
       "y": 0,
       "w": 4,
@@ -31,14 +31,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT round((max(energy_in_wh) - min(energy_in_wh)) / 1000, 1) AS value\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
+        "sqlTemplate": "SELECT round((max(energy_in_wh) - min(energy_in_wh)) / 1000, 1) AS value\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Electricity in range (kWh)"
       }
     },
     {
-      "id": "b58e0d1013ce41749555d1",
+      "id": "35d40425a7f44f1f8263cc",
       "x": 12,
       "y": 0,
       "w": 4,
@@ -48,14 +48,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT round((max(heat_out_wh) - min(heat_out_wh)) / nullIf(max(energy_in_wh) - min(energy_in_wh), 0), 2) AS value\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
+        "sqlTemplate": "SELECT round((max(heat_out_wh) - min(heat_out_wh)) / nullIf(max(energy_in_wh) - min(energy_in_wh), 0), 2) AS value\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Seasonal performance (heat ÷ electricity)"
       }
     },
     {
-      "id": "7ce40ced664f4a4d8ed69e",
+      "id": "9bc1c9bb28cf47a19a995c",
       "x": 16,
       "y": 0,
       "w": 4,
@@ -65,14 +65,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT max(compressor_starts) - min(compressor_starts) AS value\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
+        "sqlTemplate": "SELECT max(compressor_starts) - min(compressor_starts) AS value\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Compressor starts"
       }
     },
     {
-      "id": "cd5877f5e5064a549eb9b8",
+      "id": "e210d1f66e62438da95f5c",
       "x": 20,
       "y": 0,
       "w": 4,
@@ -82,14 +82,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT max(defrost_count) - min(defrost_count) AS value\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
+        "sqlTemplate": "SELECT max(defrost_count) - min(defrost_count) AS value\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Defrosts"
       }
     },
     {
-      "id": "02f087150daf425990e2b5",
+      "id": "239f3adc94874e62839e80",
       "x": 0,
       "y": 5,
       "w": 24,
@@ -99,14 +99,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT $__timeInterval(ts) AS t, transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS mode, count() AS minutes\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t, mode ORDER BY t",
+        "sqlTemplate": "SELECT $__timeInterval(ts) AS t, transform(op_mode, [0, 1, 2, 3], ['standby', 'heating', 'dhw', 'cooling'], toString(op_mode)) AS mode, count() AS minutes\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t, mode ORDER BY t",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Operating mode (minutes per bucket)"
       }
     },
     {
-      "id": "630788aca0d94b409fbef4",
+      "id": "36bd49432089441bab6d04",
       "x": 0,
       "y": 12,
       "w": 12,
@@ -116,14 +116,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avg(t_outdoor), 1) AS Outdoor, round(avg(t_flow), 1) AS Flow, round(avg(t_return), 1) AS Return, round(avg(t_dhw), 1) AS `Hot water tank`\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avg(t_outdoor), 1) AS Outdoor, round(avg(t_flow), 1) AS Flow, round(avg(t_return), 1) AS Return, round(avg(t_dhw), 1) AS `Hot water tank`\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Temperatures (°C)"
       }
     },
     {
-      "id": "aa714ebf7d0b4f8bb81df4",
+      "id": "8b6f3ad5aff34164a15e3c",
       "x": 12,
       "y": 12,
       "w": 12,
@@ -133,14 +133,14 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avg(power_in), 2) AS `Electrical input`, round(avg(heat_out), 2) AS `Heat output`\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avg(power_in), 2) AS `Electrical input`, round(avg(heat_out), 2) AS `Heat output`\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "Power (kW)"
       }
     },
     {
-      "id": "11d8a238a038483bbfea86",
+      "id": "8f932b6aae8a47f381e476",
       "x": 0,
       "y": 22,
       "w": 12,
@@ -150,21 +150,21 @@
         "granularity": "auto",
         "alignDateRangeToGranularity": true,
         "configType": "sql",
-        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avgIf(cop, compressor_on = 1), 2) AS COP\nFROM heatpump.telemetry\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
+        "sqlTemplate": "SELECT $__timeInterval(ts) AS t,\n       round(avgIf(cop, compressor_on = 1), 2) AS COP\nFROM heatpump.telemetry_map_b\nWHERE pump_id = toUInt32(ifNull($pump, '1')) AND $__timeFilter(ts)\nGROUP BY t ORDER BY t",
         "connection": "heatpump-demo",
-        "source": "Heat pump telemetry (wide)",
+        "source": "Heat pump telemetry (map)",
         "name": "COP while running"
       }
     }
   ],
   "filters": [
     {
-      "id": "c233f480-8c7b-4fc4-9d67-148de7fe2f95",
+      "id": "a6a8e63a-dd60-4006-a940-5d0935ba8774",
       "name": "Pump",
       "variableName": "pump",
       "type": "QUERY_EXPRESSION",
       "expression": "leftPad(toString(pump_id), 4, '0')",
-      "source": "Heat pump telemetry (wide)",
+      "source": "Heat pump telemetry (map)",
       "isBroadcastEnabled": false,
       "isVariableEnabled": true,
       "maxSelections": 1
