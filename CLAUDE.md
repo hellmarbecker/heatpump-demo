@@ -82,8 +82,8 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
 - **ClickStack** is enabled on the service (Cloud console sidebar → *ClickStack*, opens
   hyperdx.clickhouse.cloud). The dashboards use the source *Heat pump telemetry (map)* (Logs
   type, `heatpump.telemetry_map_b`, timestamp `ts`); the older *Heat pump telemetry (wide)* on
-  `heatpump.telemetry` still exists. Four imported "Heat pumps · …" dashboards (map versions,
-  imported 2026-12-08; the wide ones were deleted).
+  `heatpump.telemetry` still exists. Four imported "Heat pumps · …" dashboards (map versions with the source
+  filters, re-imported 2026-12-08 evening; the older copies were deleted).
   Defaults saved in the UI, not in the JSON: every dashboard opens on the last 24 h; the explorer
   also with `compressor_on = on`, `defrost_active = off`.
 
