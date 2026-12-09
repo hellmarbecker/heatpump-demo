@@ -377,8 +377,88 @@ GROUP BY Scenario, Schema ORDER BY Scenario, Schema""", 12, 0, 12, 6,
     return dashboard("Heat pumps · Schemas", tiles, [])
 
 
+# ---------------------------------------------------------------- Legacy View
+# The fleet overview as a fixed daily report: nothing after the end of the previous day (midnight
+# UTC, the server's time zone) and every metric in fixed 5-minute buckets, whatever the time range
+# and ClickStack's auto granularity. The KPI tiles show the day's last bucket (23:55-24:00).
+
+CUTOFF = "toStartOfDay(now())"
+BUCKET5 = "toStartOfFiveMinutes(ts)"
+UNTIL_CUTOFF = f"$__timeFilter(ts) AND ts < {CUTOFF}"
+LAST_BUCKET = f"ts >= {CUTOFF} - INTERVAL 5 MINUTE AND ts < {CUTOFF}"
+
+
+def legacy() -> dict:
+    kpi = lambda expr: f"SELECT {expr} AS value\nFROM {TABLE}\nWHERE {LAST_BUCKET}"  # noqa: E731
+    last = "Last 5 minutes of the previous day (23:55-24:00 UTC)."
+    tiles = [
+        tile("Pumps reporting", "number", kpi("uniq(pump_id)"), 0, 0, 5, 5, last),
+        tile("Compressors running (%)", "number", kpi("round(100 * avg(compressor_on), 1)"), 5, 0, 5, 5, last),
+        tile("Avg heating COP", "number", kpi("round(avgIf(cop, op_mode = 1 AND defrost_active = 0), 2)"), 10, 0, 5, 5,
+             last),
+        tile("Fleet electrical load (MW)", "number", kpi("round(sum(power_in) / 5 / 1000, 2)"), 15, 0, 5, 5,
+             last + " Sum over the pumps, averaged over the 5 one-minute reports."),
+        tile("Pumps in alarm", "number", kpi("uniqIf(pump_id, alarm_active = 1)"), 20, 0, 4, 5, last),
+        tile("Fleet electrical load vs. heat delivered (kW, 5 min)", "line", f"""
+SELECT {BUCKET5} AS t,
+       round(avg(power_in) * uniq(pump_id)) AS `Electrical input (kW)`,
+       round(avg(heat_out) * uniq(pump_id)) AS `Heat output (kW)`
+FROM {TABLE}
+WHERE {UNTIL_CUTOFF}
+GROUP BY t ORDER BY t""", 0, 5, 24, 10, "Average per pump × pumps reporting, per 5-minute bucket, up to the end of the previous day."),
+        tile("Fleet KPI by pump attribute (5 min)", "line", f"""
+WITH coalesce($metric, 'Defrost share of run time (%)') AS m,
+     coalesce($dim, 'firmware') AS d
+SELECT toStartOfFiveMinutes(t.ts) AS bucket,
+       multiIf(d = 'model', p.model, d = 'country', p.country, d = 'source', p.source, p.firmware) AS grp,
+       round({multi_if('m', METRICS)}, 3) AS v
+FROM {TABLE} AS t
+INNER JOIN heatpump.pumps AS p ON p.pump_id = t.pump_id
+WHERE $__timeFilter(t.ts) AND t.ts < {CUTOFF}
+GROUP BY bucket, grp ORDER BY bucket, grp""", 0, 15, 12, 12,
+             "One line per value of the pump attribute. Pick the metric and the attribute with the Metric and By filters."),
+        tile("Fleet state (%, 5 min)", "line", f"""
+SELECT {BUCKET5} AS t,
+       round(100 * avg(compressor_on), 1) AS `Compressor on`,
+       round(100 * avg(defrost_active), 1) AS `Defrost`,
+       round(100 * avg(dhw_active), 1) AS `Hot water`,
+       round(100 * avg(backup_heater_on), 1) AS `Backup heater`,
+       round(100 * avg(alarm_active), 1) AS `In alarm`
+FROM {TABLE}
+WHERE {UNTIL_CUTOFF}
+GROUP BY t ORDER BY t""", 12, 15, 12, 12, "Share of pump-minutes in each state, per 5-minute bucket."),
+        tile("Alarms at the end of the previous day", "table", f"""
+SELECT a.pump_id AS Pump,
+       concat(toString(a.code), ' · ', a.label) AS Error,
+       s.since AS `First error (that day)`,
+       p.model AS Model, p.firmware AS Firmware, p.country AS Country
+FROM (
+  SELECT pump_id, argMax(error_code, ts) AS code, argMax({ERROR_LABEL}, ts) AS label
+  FROM {TABLE}
+  WHERE {LAST_BUCKET}
+  GROUP BY pump_id HAVING code != 0
+) AS a
+LEFT JOIN (
+  SELECT pump_id, min(ts) AS since
+  FROM {TABLE}
+  WHERE ts >= {CUTOFF} - INTERVAL 1 DAY AND ts < {CUTOFF} AND error_code != 0
+  GROUP BY pump_id
+) AS s ON s.pump_id = a.pump_id
+LEFT JOIN heatpump.pumps AS p ON p.pump_id = a.pump_id
+ORDER BY a.code, a.pump_id
+LIMIT 50""", 0, 27, 24, 10, "Pumps whose last report before midnight UTC carries an error code. Click a row to open the pump.",
+             on_click=OPEN_PUMP),
+    ]
+    filters = [
+        static("Metric", "metric", list(METRICS)),
+        static("By", "dim", ["firmware", "source", "model", "country"]),
+    ]
+    return dashboard("Legacy View", tiles, filters)
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    for slug, d in [("1-fleet", fleet()), ("2-explorer", explorer()), ("3-pump", pump()), ("4-schemas", schemas())]:
+    for slug, d in [("1-fleet", fleet()), ("2-explorer", explorer()), ("3-pump", pump()), ("4-schemas", schemas()),
+                    ("5-legacy", legacy())]:
         (OUT / f"{slug}.json").write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
         print(f"{slug}.json: {len(d['tiles'])} tiles, {len(d['filters'])} filters")

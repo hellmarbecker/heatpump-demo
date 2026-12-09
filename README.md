@@ -630,7 +630,7 @@ bytes read and peak memory.
 
 ### The same dashboard in ClickStack
 
-[`clickstack/`](clickstack/) rebuilds the four pages as ClickStack dashboards on the same
+[`clickstack/`](clickstack/) rebuilds the four pages as ClickStack dashboards, plus a *Legacy View* report, on the same
 service. All tiles are raw SQL tiles. `python3 clickstack/build.py` writes
 `clickstack/dashboards/*.json`. To import them:
 
@@ -651,7 +651,7 @@ What differs from the React app:
   row: a core measurement is its column, any other is `measurements[name]`, picked with a
   `multiIf` over the 26 core names. The name is a constant, so only one map bucket is read. The top and bottom 15 pumps are
   two separate tables, not a toggle.
-- **Saved defaults:** each dashboard opens on the last 24 hours, and the Explorer also opens
+- **Saved defaults:** each dashboard opens on the last 24 hours (*Legacy View*: 2 days), and the Explorer also opens
   with `compressor_on = on` and `defrost_active = off`. These were saved in the ClickStack UI
   (*Save Query & Filters as Default*) and are not in the JSON.
 - **Pump detail:** the operating-mode strip is a stacked bar of minutes per mode per bucket.
@@ -664,3 +664,13 @@ What differs from the React app:
   table row click action (`onClick` in the JSON) that finds the dashboard by its name, so
   it still works after a re-import. In the dropdowns, pump ids are zero-padded (`0007`)
   because ClickStack sorts the values as text.
+
+**Legacy View** (`5-legacy.json`) is a fifth dashboard with no React counterpart: the fleet
+overview as a fixed daily report. Nothing after midnight UTC of the current day is shown (the
+cutoff is `toStartOfDay(now())` on the server, which runs in UTC), and every metric is
+aggregated in fixed 5-minute buckets (`toStartOfFiveMinutes(ts)`) instead of ClickStack's auto
+granularity. The KPI tiles show the previous day's last bucket (23:55–24:00 UTC). The charts
+are fleet load vs. heat, the Metric × By KPI as one line per pump attribute value, and the share
+of pump-minutes per state (compressor, defrost, hot water, backup heater, alarm). The alarms
+table lists pumps whose last report before midnight carries an error code. ClickStack draws the
+time-series lines down to 0 after the cutoff, because it fills empty buckets with zero.

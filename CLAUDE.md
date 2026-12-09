@@ -2,7 +2,7 @@
 
 Context for Claude sessions working on this repo. [README.md](README.md) is the user-facing
 documentation and holds all measured results; this file covers how to work here, the state of
-the environment, and what was learned along the way. Last updated 2026-12-08.
+the environment, and what was learned along the way. Last updated 2026-12-09.
 
 ## What this is
 
@@ -83,7 +83,9 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   hyperdx.clickhouse.cloud). The dashboards use the source *Heat pump telemetry (map)* (Logs
   type, `heatpump.telemetry_map_b`, timestamp `ts`); the older *Heat pump telemetry (wide)* on
   `heatpump.telemetry` still exists. Four imported "Heat pumps · …" dashboards (map versions with the source
-  filters, re-imported 2026-12-08 evening; the older copies were deleted).
+  filters, re-imported 2026-12-08 evening; the older copies were deleted). A fifth dashboard, "Legacy View"
+  (`5-legacy.json`, imported 2026-12-09), shows the fleet overview up to midnight UTC in fixed
+  5-minute buckets; its saved default range is the last 2 days.
   Defaults saved in the UI, not in the JSON: every dashboard opens on the last 24 h; the explorer
   also with `compressor_on = on`, `defrost_active = off`.
 
