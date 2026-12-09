@@ -668,8 +668,8 @@ What differs from the React app:
 **Legacy View** (`5-legacy.json`) is a fifth dashboard with no React counterpart: the fleet
 overview as a fixed daily report. Nothing after midnight UTC of the current day is shown (the
 cutoff is `toStartOfDay(now())` on the server, which runs in UTC), and every metric is
-aggregated in fixed 5-minute buckets (`toStartOfFiveMinutes(ts)`) instead of ClickStack's auto
-granularity. The KPI tiles show the previous day's last bucket (23:55–24:00 UTC). The charts
+aggregated in fixed 1-hour buckets (`toStartOfHour(ts)`) instead of ClickStack's auto
+granularity. The KPI tiles show the previous day's last bucket (23:00–24:00 UTC). The charts
 are fleet load vs. heat, the Metric × By KPI as one line per pump attribute value, and the share
 of pump-minutes per state (compressor, defrost, hot water, backup heater, alarm). The alarms
 table lists pumps whose last report before midnight carries an error code. ClickStack draws the

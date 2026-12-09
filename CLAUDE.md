@@ -85,7 +85,7 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   `heatpump.telemetry` still exists. Four imported "Heat pumps · …" dashboards (map versions with the source
   filters, re-imported 2026-12-08 evening; the older copies were deleted). A fifth dashboard, "Legacy View"
   (`5-legacy.json`, imported 2026-12-09), shows the fleet overview up to midnight UTC in fixed
-  5-minute buckets; its saved default range is the last 2 days.
+  1-hour buckets; its saved default range is the last 2 days.
   Defaults saved in the UI, not in the JSON: every dashboard opens on the last 24 h; the explorer
   also with `compressor_on = on`, `defrost_active = off`.
 
