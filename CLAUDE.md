@@ -2,7 +2,7 @@
 
 Context for Claude sessions working on this repo. [README.md](README.md) is the user-facing
 documentation and holds all measured results; this file covers how to work here, the state of
-the environment, and what was learned along the way. Last updated 2026-12-09.
+the environment, and what was learned along the way. Last updated 2026-12-10.
 
 ## What this is
 
@@ -30,6 +30,7 @@ cd generator && uv sync                                   # once
 uv run hpgen init --pumps 1000                            # tables + catalog + fleet (--drop to recreate)
 uv run hpgen backfill --days 2                            # history
 uv run hpgen stream --schema map                          # live into telemetry_map_b (the demo's setting); resumes if data < 6 h old
+uv run hpgen backfill --schema map --resume && uv run hpgen stream --schema map   # after a longer stop: fill the gap, then stream
 uv run hpgen derive-narrow                                # fill telemetry_narrow from telemetry server-side
 cd dashboard && npm install && npm run dev                # http://localhost:5173
 python3 clickstack/build.py                               # regenerate ClickStack JSON
@@ -69,7 +70,12 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   (~4.7 GiB, wide + narrow incl. projection).
 - **Live table is `telemetry_map_b`** (since 2026-12-08 09:55 UTC): `hpgen stream --schema map`
   runs in a terminal on the user's Mac and writes only that table; when it stops, restarting
-  within 6 h resumes without a gap, later starts at "now". `telemetry` and `telemetry_narrow` end
+  within 6 h resumes without a gap, later starts at "now". After a longer stop, fill the gap first
+  with `hpgen backfill --schema map --resume` (newest row → now, ~4 s per 10 min of data at 1,000
+  pumps), then start the stream; done 2026-12-10 for 2026-12-09 20:45 → 2026-12-10 11:30 UTC
+  (6 min). Each new simulator run restarts the borehole drawdown at 0, so brine temperatures jump
+  ~2 °C at every backfill/stream seam (2026-12-08 20:50, 2026-12-09 20:45, 2026-12-10 ~11:30 UTC)
+  and settle within ~1 h; outdoor temperature also steps slightly. The user chose to leave this. `telemetry` and `telemetry_narrow` end
   at 09:55 UTC and are kept for comparison. Both dashboards read map_b by default. Since 2026-12-08
   ~15:00 UTC, map_b holds its own history: it was truncated and regenerated with the ground-source
   model (again ~21:50 UTC, for the brine keys) (`hpgen backfill --schema map --start 2026-12-04T16:56:00`), so its values no longer match wide
