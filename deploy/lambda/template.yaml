@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  heatpump-demo generator: hpgen as a Lambda, invoked once a minute by EventBridge Scheduler,
+  streaming into heatpump.telemetry_map_b. The simulator state is kept in S3 between runs.
+  Deployed by deploy/lambda/deploy.sh.
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image (repo@sha256:digest) built from deploy/lambda/Dockerfile
+  SecretArn:
+    Type: String
+    Description: Secrets Manager secret with the ClickHouse host, port, username, password, secure
+  ScheduleState:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+    Default: ENABLED
+    Description: DISABLED pauses the generator; the next enabled run catches up (up to 7 days)
+
+Resources:
+  StateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/heatpump-hpgen
+      RetentionInDays: 14
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: hpgen
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${StateBucket.Arn}/hpgen/*"
+              - Effect: Allow  # without ListBucket a missing key reads as AccessDenied, not NoSuchKey
+                Action: s3:ListBucket
+                Resource: !GetAtt StateBucket.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecretArn
+
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: heatpump-hpgen
+      Description: hpgen stream --schema map, one minute per invocation
+      PackageType: Image
+      Code: {ImageUri: !Ref ImageUri}
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 300
+      ReservedConcurrentExecutions: 1  # never two writers
+      Role: !GetAtt FunctionRole.Arn
+      Environment:
+        Variables:
+          CH_SECRET_ARN: !Ref SecretArn
+          STATE_BUCKET: !Ref StateBucket
+          STATE_KEY: hpgen/state.pkl.gz
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Function.Arn
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: heatpump-hpgen-every-minute
+      ScheduleExpression: rate(1 minute)
+      State: !Ref ScheduleState
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: {MaximumRetryAttempts: 0}  # the next minute's run catches up anyway
+
+Outputs:
+  StateBucket:
+    Value: !Ref StateBucket
+  FunctionName:
+    Value: !Ref Function

@@ -2,7 +2,7 @@
 
 Context for Claude sessions working on this repo. [README.md](README.md) is the user-facing
 documentation and holds all measured results; this file covers how to work here, the state of
-the environment, and what was learned along the way. Last updated 2026-12-10.
+the environment, and what was learned along the way. Last updated 2026-12-11.
 
 ## What this is
 
@@ -15,12 +15,13 @@ the (pump_id, ts) experiment, the `by_pump` projection), *Load test: 100k pumps*
 *The same dashboard in ClickStack*.
 
 ```
-generator/   hpgen: catalog.py (1,800 variables), sim.py, fleet.py, schema.py (DDL), cli.py, config.py (.env)
+generator/   hpgen: catalog.py (1,800 variables), sim.py, fleet.py, schema.py (DDL), cli.py, config.py (.env), aws_lambda.py
 dashboard/   React app; src/source.ts builds the wide/narrow FROM clause; Vite proxy adds credentials, forces readonly=2
 clickstack/  build.py -> dashboards/*.json (ClickStack import files)
 tools/       analysis scripts: benchmarks, merges, sizing, load test, Cloud service create/copy
 schema/      ddl.sql, generated: `cd generator && uv run hpgen ddl > ../schema/ddl.sql`
 clickhouse/  docker-compose config for a local server
+deploy/      lambda/: Dockerfile, CloudFormation template, deploy.sh for the generator Lambda
 ```
 
 ## Commands
@@ -68,13 +69,22 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   API key, see `.env.example`) and rebuild data with `hpgen init` + `backfill`.
 - **Data:** database `heatpump`, 1,000 pumps, sparse fill 10%, from 2026-12-04 16:56 UTC
   (~4.7 GiB, wide + narrow incl. projection).
-- **Live table is `telemetry_map_b`** (since 2026-12-08 09:55 UTC): `hpgen stream --schema map`
-  runs in a terminal on the user's Mac and writes only that table; when it stops, restarting
+- **Live table is `telemetry_map_b`** (since 2026-12-08 09:55 UTC). Since 2026-12-11 09:09 UTC it
+  is written by the Lambda `heatpump-hpgen` (AWS account, CLI profile and SSO session in `.env`:
+  `AWS_ACCOUNT_ID`, `AWS_PROFILE_NAME`, `AWS_SSO_SESSION`; kept out of git like the service id; eu-central-1; CloudFormation stack `heatpump-hpgen`, state in the stack's
+  S3 bucket at `hpgen/state.pkl.gz`, secret `heatpump-demo/clickhouse`; see `deploy/lambda/` and
+  README *Running the generator in AWS Lambda*). Do not also run `hpgen stream` on the Mac: two
+  writers duplicate rows. Pause with `deploy/lambda/deploy.sh --pause`; after code changes in
+  `generator/hpgen/`, redeploy with `deploy/lambda/deploy.sh` (rebuilds the image; the saved
+  state survives as long as the Simulator's pickled fields stay compatible, else delete the S3
+  key and accept one seam). The Mac notes below still hold for local runs: `hpgen stream --schema map`
+  writes only that table; when it stops, restarting
   within 6 h resumes without a gap, later starts at "now". After a longer stop, fill the gap first
   with `hpgen backfill --schema map --resume` (newest row → now, ~4 s per 10 min of data at 1,000
   pumps), then start the stream; done 2026-12-10 for 2026-12-09 20:45 → 2026-12-10 11:30 UTC
   (6 min). Each new simulator run restarts the borehole drawdown at 0, so brine temperatures jump
-  ~2 °C at every backfill/stream seam (2026-12-08 20:50, 2026-12-09 20:45, 2026-12-10 ~11:30 UTC)
+  ~2 °C at every backfill/stream seam (2026-12-08 20:50, 2026-12-09 20:45, 2026-12-10 ~11:30,
+  2026-12-10 20:52, 2026-12-11 ~08:12 and 08:34 UTC; the Lambda cutover at 09:09 has none)
   and settle within ~1 h; outdoor temperature also steps slightly. The user chose to leave this. `telemetry` and `telemetry_narrow` end
   at 09:55 UTC and are kept for comparison. Both dashboards read map_b by default. Since 2026-12-08
   ~15:00 UTC, map_b holds its own history: it was truncated and regenerated with the ground-source

@@ -50,7 +50,7 @@ ClickHouse) if that data is less than 6 hours old; otherwise it starts at "now".
 `--schema` picks the target table(s): `auto` (wide, plus narrow once it has data), `wide`,
 `narrow`, `both`, or `map` for the hybrid map table `telemetry_map_b` only (create it first
 with `tools/map_table.py --buckets`, see [Map attributes](#3-map-attributes-otellog-style-hybrid-measured)).
-The demo service streams with `--schema map` since 2026-12-08 09:55 UTC; the wide and narrow
+The demo service streams with `--schema map` since 2026-12-08 09:55 UTC (from AWS Lambda since 2026-12-11, see below); the wide and narrow
 tables end there and are kept for comparison. Since the ground-source rebuild (2026-12-08),
 `telemetry_map_b` holds its own simulated history rather than a copy of the wide data, so the
 values in the tables no longer agree.
@@ -83,6 +83,35 @@ docker-compose server. The Vite proxy injects the credentials on the server side
 `readonly=2` on every query, so the browser can never write, even when the configured user
 can. For a shared deployment, create a dedicated read-only user and set `CH_USER` /
 `CH_PASSWORD` for the dashboard.
+
+**Running the generator in AWS Lambda:** [`deploy/lambda/`](deploy/lambda/) runs the map stream
+as a Lambda that EventBridge Scheduler invokes once a minute. This is how the demo service has
+been fed since 2026-12-11 09:09 UTC, in AWS eu-central-1, next to the ClickHouse service.
+
+```bash
+deploy/lambda/deploy.sh                       # secret, ECR image, CloudFormation stack "heatpump-hpgen"
+deploy/lambda/deploy.sh --pause               # schedule off; --resume switches it on and catches up
+aws logs tail /aws/lambda/heatpump-hpgen --follow
+```
+
+A Lambda run lasts at most 15 minutes, but the simulator keeps its state (weather noise, heating
+cycles, borehole drawdown, counters) in memory, and a fresh simulator shows as a step in the
+data. So each run ([`hpgen/aws_lambda.py`](generator/hpgen/aws_lambda.py)) loads the pickled
+simulator from S3 (~5.7 MB gzipped for 1,000 pumps), writes every complete minute since the
+newest row in `telemetry_map_b`, and saves the simulator back. A saved state that does not
+continue exactly the newest row (or a missing one) gives a new simulator with the counters
+continued from ClickHouse, as `hpgen stream` does. After a pause a run catches up at most 3 hours
+(`MAX_CATCHUP_MIN`); gaps longer than 7 days are not filled. The function has a reserved
+concurrency of 1 and the schedule no retries, so there is never a second writer. The ClickHouse
+coordinates are in Secrets Manager (`heatpump-demo/clickhouse`), readable only by the
+function's role. The image is a 1.1 GB arm64 container (numpy and pyarrow exceed the zip
+limit). `python -m hpgen.aws_lambda --local-state FILE` runs one step locally; `deploy.sh
+--disabled --seed-state FILE` then deploys with the schedule off and uploads that state, so the
+Lambda continues a local run without a seam.
+
+Measured on the first runs (1,000 pumps, 1,024 MB): a warm run takes ~1.3 s (insert ~0.15 s)
+and uses ~280 MB; the cold start adds ~8.6 s of init. That is about 43,000 runs and
+~56,000 GB-s a month, inside the Lambda free tier (400,000 GB-s); the secret costs ~$0.40 a month.
 
 ## The simulation
 
