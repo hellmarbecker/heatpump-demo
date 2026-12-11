@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy hpgen as a once-a-minute Lambda (see template.yaml and generator/hpgen/aws_lambda.py).
+# Deploy hpgen as a once-a-minute Lambda that inserts every 15 s (see template.yaml and generator/hpgen/aws_lambda.py).
 #
 #   deploy/lambda/deploy.sh [--disabled] [--seed-state FILE]
 #   deploy/lambda/deploy.sh --pause | --resume

@@ -73,7 +73,8 @@ In the Claude desktop app, `.claude/launch.json` defines the `dashboard` preview
   is written by the Lambda `heatpump-hpgen` (AWS account, CLI profile and SSO session in `.env`:
   `AWS_ACCOUNT_ID`, `AWS_PROFILE_NAME`, `AWS_SSO_SESSION`; kept out of git like the service id; eu-central-1; CloudFormation stack `heatpump-hpgen`, state in the stack's
   S3 bucket at `hpgen/state.pkl.gz`, secret `heatpump-demo/clickhouse`; see `deploy/lambda/` and
-  README *Running the generator in AWS Lambda*). Do not also run `hpgen stream` on the Mac: two
+  README *Running the generator in AWS Lambda*). Since 10:43 UTC each run stays ~57 s and
+  inserts the running minute in 15-second slices (state incl. the minute's pending reports in S3). Do not also run `hpgen stream` on the Mac: two
   writers duplicate rows. Pause with `deploy/lambda/deploy.sh --pause`; after code changes in
   `generator/hpgen/`, redeploy with `deploy/lambda/deploy.sh` (rebuilds the image; the saved
   state survives as long as the Simulator's pickled fields stay compatible, else delete the S3

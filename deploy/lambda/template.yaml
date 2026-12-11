@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   heatpump-demo generator: hpgen as a Lambda, invoked once a minute by EventBridge Scheduler,
-  streaming into heatpump.telemetry_map_b. The simulator state is kept in S3 between runs.
+  streaming into heatpump.telemetry_map_b with an insert every 15 seconds (each run stays ~57 s). The simulator state is kept in S3 between runs.
   Deployed by deploy/lambda/deploy.sh.
 
 Parameters:
@@ -64,12 +64,12 @@ Resources:
     DependsOn: LogGroup
     Properties:
       FunctionName: heatpump-hpgen
-      Description: hpgen stream --schema map, one minute per invocation
+      Description: hpgen stream --schema map, 15-second inserts, ~57 s per invocation
       PackageType: Image
       Code: {ImageUri: !Ref ImageUri}
       Architectures: [arm64]
-      MemorySize: 1024
-      Timeout: 300
+      MemorySize: 512
+      Timeout: 120
       ReservedConcurrentExecutions: 1  # never two writers
       Role: !GetAtt FunctionRole.Arn
       Environment:
@@ -77,6 +77,17 @@ Resources:
           CH_SECRET_ARN: !Ref SecretArn
           STATE_BUCKET: !Ref StateBucket
           STATE_KEY: hpgen/state.pkl.gz
+          RUN_SECONDS: "57"  # ends just after the 4th slice boundary, ~3 s before the next run
+
+  # A run lasts ~55 s; if one is still busy when the next minute's event comes, drop that event
+  # instead of queueing it (the next run catches up from the saved state anyway).
+  AsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Function
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
 
   SchedulerRole:
     Type: AWS::IAM::Role

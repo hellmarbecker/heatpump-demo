@@ -85,8 +85,9 @@ can. For a shared deployment, create a dedicated read-only user and set `CH_USER
 `CH_PASSWORD` for the dashboard.
 
 **Running the generator in AWS Lambda:** [`deploy/lambda/`](deploy/lambda/) runs the map stream
-as a Lambda that EventBridge Scheduler invokes once a minute. This is how the demo service has
-been fed since 2026-12-11 09:09 UTC, in AWS eu-central-1, next to the ClickHouse service.
+as a Lambda that EventBridge Scheduler invokes once a minute. Each run stays alive for ~57 s and
+inserts every 15 seconds. This is how the demo service has been fed since 2026-12-11 09:09 UTC
+(15-second inserts since 10:43 UTC), in AWS eu-central-1, next to the ClickHouse service.
 
 ```bash
 deploy/lambda/deploy.sh                       # secret, ECR image, CloudFormation stack "heatpump-hpgen"
@@ -97,21 +98,34 @@ aws logs tail /aws/lambda/heatpump-hpgen --follow
 A Lambda run lasts at most 15 minutes, but the simulator keeps its state (weather noise, heating
 cycles, borehole drawdown, counters) in memory, and a fresh simulator shows as a step in the
 data. So each run ([`hpgen/aws_lambda.py`](generator/hpgen/aws_lambda.py)) loads the pickled
-simulator from S3 (~5.7 MB gzipped for 1,000 pumps), writes every complete minute since the
-newest row in `telemetry_map_b`, and saves the simulator back. A saved state that does not
-continue exactly the newest row (or a missing one) gives a new simulator with the counters
-continued from ClickHouse, as `hpgen stream` does. After a pause a run catches up at most 3 hours
-(`MAX_CATCHUP_MIN`); gaps longer than 7 days are not filled. The function has a reserved
-concurrency of 1 and the schedule no retries, so there is never a second writer. The ClickHouse
-coordinates are in Secrets Manager (`heatpump-demo/clickhouse`), readable only by the
-function's role. The image is a 1.1 GB arm64 container (numpy and pyarrow exceed the zip
-limit). `python -m hpgen.aws_lambda --local-state FILE` runs one step locally; `deploy.sh
---disabled --seed-state FILE` then deploys with the schedule off and uploads that state, so the
-Lambda continues a local run without a seam.
+simulator from S3 (~5.7 MB gzipped for 1,000 pumps), catches up every complete minute since the
+newest row in `telemetry_map_b`, and then sends the running minute in 15-second slices. Each
+pump still reports once a minute, at a jittered second; the run generates the minute's 1,000
+reports at its start and, right after each :00/:15/:30/:45, inserts those whose `ts` falls in the
+slice just ended (~250 rows, ~0.2 s), so the newest data is at most ~15 s old. The state,
+including the minute's reports and how far they were sent, is saved after every insert. A saved
+state that does not continue exactly the newest row (or a missing one) gives a new simulator
+with the counters continued from ClickHouse, as `hpgen stream` does. After a pause a run catches
+up at most 60 minutes (`MAX_CATCHUP_MIN`), so a long gap is filled over several runs; gaps longer
+than 7 days are not filled.
 
-Measured on the first runs (1,000 pumps, 1,024 MB): a warm run takes ~1.3 s (insert ~0.15 s)
-and uses ~280 MB; the cold start adds ~8.6 s of init. That is about 43,000 runs and
-~56,000 GB-s a month, inside the Lambda free tier (400,000 GB-s); the secret costs ~$0.40 a month.
+Scheduler invokes at most once a minute, so the loop has to run inside the invocation.
+`RUN_SECONDS` (57) ends each run just after its fourth slice boundary and a few seconds before
+the next run starts; the schedule fires at a fixed second within the minute (it changed from
+:25 to :04 on a redeploy), and the run covers the four boundaries after its start either way.
+There is never a second writer: reserved concurrency 1, no retries on the schedule, and an
+event that finds the function still busy is dropped after 60 s instead of queued (the next run
+catches up). The ClickHouse coordinates are in Secrets Manager (`heatpump-demo/clickhouse`),
+readable only by the function's role. The image is a 1.1 GB arm64 container (numpy and pyarrow
+exceed the zip limit). `python -m hpgen.aws_lambda --local-state FILE [--run-for 50]` runs one
+step locally; `deploy.sh --disabled --seed-state FILE` then deploys with the schedule off and
+uploads that state, so the Lambda continues a local run without a seam.
+
+Measured (1,000 pumps): with one insert a minute (1,024 MB), a warm run took ~1.3 s and ~280 MB.
+With 15-second slices (512 MB) a run lasts ~57 s and uses ~280–315 MB, and each slice lands within ~0.2 s of its boundary; a cold start at 512 MB
+hits Lambda's 10 s init limit while loading numpy and pyarrow and is repeated inside the first
+run, which only delays that run's first insert. That is about 1.2M GB-s a month (~$11 above the
+free tier of 400,000 GB-s), ~220,000 S3 PUTs for the state (~$1.20), and ~$0.40 for the secret.
 
 ## The simulation
 
